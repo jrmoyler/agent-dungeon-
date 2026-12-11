@@ -4,8 +4,15 @@
    director), telegraphed attacks, 10 bosses with Batch 09 state
    animation, Four Locks rival guardians, enemy fire and player harm.
 ------------------------------------------------------------------- */
-const sectorScale = () => 1 + (G.floor - 1) * 0.28;
-const dmgScale = () => 1 + (G.floor - 1) * 0.12;
+const sectorScale = () => {
+  const loop = Math.floor((G.floor - 1) / SECTORS.length);
+  const iron = G.dailyMod?.id === 'IRON_CORE' ? 1.35 : 1;
+  return (1 + (G.floor - 1) * 0.28) * Math.pow(1.35, loop) * iron;
+};
+const dmgScale = () => {
+  const loop = Math.floor((G.floor - 1) / SECTORS.length);
+  return (1 + (G.floor - 1) * 0.12) * Math.pow(1.22, loop);
+};
 
 /* ---------- enemy bullets ---------- */
 const EPOOL = [];
@@ -134,15 +141,20 @@ function alertGroup(e) {
 }
 function killEnemy(e) {
   e.alive = false; G.kills++;
+  if (e.boss) G.bossesKilled++;
   G.combo++; G.comboT = 2.6; G.bestCombo = Math.max(G.bestCombo, G.combo);
-  G.score += (e.def.score || 30) * (1 + G.floor * 0.2) * (1 + Math.min(G.combo, 30) * 0.05);
+  const scoreMul = G.dailyMod?.id === 'SWARM_PROTOCOL' ? 1.35 : 1;
+  G.score += (e.def.score || 30) * (1 + G.floor * 0.2) * (1 + Math.min(G.combo, 30) * 0.05) * scoreMul;
+  if (G.dailyMod?.id === 'VAMPIRIC' && G.p && !G.p.dead) healPlayer(G.p, G.p.maxHp * 0.04);
   const c = e.color ?? (e.type === 'ghost' ? 0xb07aff : e.type === 'worm' ? 0x40ff9a : e.type === 'sentinel' ? 0xffb020 : e.type === 'spam' ? 0xffaa33 : 0xff3344);
   particles.emit(e.x, 0.9, e.z, c, e.boss ? 180 : 26, { speed: e.boss ? 14 : 7, life: e.boss ? 1.4 : 0.6, size: e.boss ? 0.5 : 0.3, up: 1.6 });
   AUDIO.sfx.kill(); shakeAdd(e.boss ? 1.2 : 0.22);
+  if (G.combo === 10 || G.combo === 25 || (G.combo >= 50 && G.combo % 25 === 0)) AUDIO.sfx.combo(G.combo);
   flashLight(e.x, 1.2, e.z, c, e.boss ? 120 : 26, e.boss ? 0.6 : 0.16, e.boss ? 18 : 8); shockRing(e.x, e.z, e.boss ? 7 : 1.6, c, e.boss ? 0.7 : 0.28);
   debrisBurst(e.x, e.z, [c, 0x2a3350, 0xffffff], e.boss ? 30 : 8, e.boss ? 1.6 : 1);
   if (!e.boss && (e.def.elite || G.combo % 10 === 0)) G.hitstop = Math.max(G.hitstop, 0.05);
-  if (e.boss || e.rival) { AUDIO.sfx.boom(); G.hitstop = 0.25; }
+  if (e.boss || e.rival) { AUDIO.sfx.boom(); G.hitstop = 0.25; HAPTICS.heavy(); }
+  else if (e.def.elite) { HAPTICS.medium(); }
   // dissolve out instead of popping
   G.corpses.push({ e, t: 0, dur: e.boss || e.rival ? 1.3 : 0.45 });
   if (e.st && e.st.construct > 0 || G.p.hero.hitStatus === 'construct') {
@@ -154,6 +166,9 @@ function killEnemy(e) {
   const chance = e.boss ? 1 : e.rival ? 1 : e.def.elite ? 0.3 : 0.06;
   if (rand() < chance) spawnPickup(e.x, e.z);
   if (e.boss || e.rival) for (let i = 0; i < 2; i++) spawnPickup(e.x + rr(-2, 2), e.z + rr(-2, 2));
+  if (typeof META !== 'undefined') {
+    META.onEvent('kill', { type: e.type, fam: e.fam, name: e.name, boss: !!e.boss, rival: !!e.rival, elite: !!e.def?.elite, combo: G.combo, heroId: G.p?.hero?.id, bossHits: G.bossHits });
+  }
 }
 function removeEnemyVisuals(e) {
   if (e.root) { scene.remove(e.root); e.mats.forEach(m => m.dispose()); if (e.debris) e.debris.forEach(d => d.o.material && d.o.material.dispose()); }
@@ -275,12 +290,17 @@ function hurtPlayer(raw) {
   if (G.shield) { particles.emit(p.x, 1, p.z, 0xffb050, 8, { speed: 3, life: 0.3 }); return; }
   let d = raw * (1 - p.st.def * (p.st8.fracture > 0 ? 0.5 : 1)) * (p.hero.takenMul || 1) * p.mods.armor;
   if (p.st8.mark > 0) d *= 1.25;
+  if (G.dailyMod?.id === 'GLASS_CANNON') d *= 1.5;
+  else if (G.dailyMod?.id === 'IRON_CORE') d *= 0.75;
+  G.hitsTaken++; G.damageTaken += d; G.sectorHits++;
+  if (G.stage === 'boss') G.bossHits++;
   p.hp -= d; p.inv = 0.55; p.hurtFlash = 0.25; shakeAdd(0.4); p.sq = 0.16; G.hurtT = 0.22; G.hitstop = Math.max(G.hitstop, 0.04);
-  floatText(p.x, p.z, '-' + Math.round(d), 'hurt', 2.8); AUDIO.sfx.hurt();
+  floatText(p.x, p.z, '-' + Math.round(d), 'hurt', 2.8); AUDIO.sfx.hurt(); HAPTICS.medium();
   particles.emit(p.x, 1, p.z, 0xff2244, 14, { speed: 5, life: 0.4 });
   if (!p.atk) setReact(p, 'hurt', 0.28);
   const hEl = document.getElementById('hurt'); hEl.classList.remove('on'); void hEl.offsetWidth; hEl.classList.add('on');
-  if (p.hp <= 0) { p.hp = 0; playerDie(); }
+  if (p.hp <= 0) { p.hp = 0; HAPTICS.heavy(); playerDie(); }
+  else if (p.hp / p.maxHp < 0.28) AUDIO.sfx.lowHp();
 }
 function applyPlayerStatus(kind, dur, src) {
   const p = G.p; if (!kind || p.dead) return;
@@ -351,7 +371,7 @@ function cpuAI(e, dt, dx, dz, dist, los) {
       break;
     }
     case 'bomber':
-      if (e.state === 'fuse') { e.stateT -= dt; e.flash = Math.sin(e.stateT * 40) > 0 ? 0.06 : 0; if (e.stateT <= 0) { e.hp = 0; const x = e.x, z = e.z; shockRing(x, z, 2.8, e.color, 0.4); particles.emit(x, 0.8, z, 0xffae44, 50, { speed: 9, life: 0.5, size: 0.4 }); AUDIO.sfx.boom(); shakeAdd(0.5); if (Math.hypot(G.p.x - x, G.p.z - z) < 2.9) hurtPlayer(22 * dmgScale()); for (const o of G.enemies) if (o !== e && o.alive && Math.hypot(o.x - x, o.z - z) < 2.8) { o.hp -= 20; } killEnemy(e); } }
+      if (e.state === 'fuse') { e.stateT -= dt; e.flash = Math.sin(e.stateT * 40) > 0 ? 0.06 : 0; if (e.stateT <= 0) { e.hp = 0; const x = e.x, z = e.z; shockRing(x, z, 2.8, e.color, 0.4); particles.emit(x, 0.8, z, 0xffae44, 50, { speed: 9, life: 0.5, size: 0.4 }); AUDIO.sfx.boom(); shakeAdd(0.5); if (Math.hypot(G.p.x - x, G.p.z - z) < 2.9) hurtPlayer(22 * dmgScale()); for (const o of G.enemies) if (o !== e && o.alive && Math.hypot(o.x - x, o.z - z) < 2.8) { damageEnemy(o, 20 * dmgScale(), false, o.x - x, o.z - z); } killEnemy(e); } }
       else { ap(1.9); if (dist < 1.8) { e.state = 'fuse'; e.stateT = 0.8; floatText(e.x, e.z, '!!', 'warn', 2.6); AUDIO.sfx.warn(); } }
       break;
     case 'elite': orb(dist > 5 ? 0.8 : -0.3); if (ready && dist < 14) { e.fireT = (G.time % 4.8) < 2.3 ? 0.9 : 1.4; cpuFire(e, (G.time % 4.8) < 2.3 ? 'burst' : 'beam', Math.atan2(dz, dx)); } break;
@@ -375,7 +395,7 @@ function faunaAI(e, dt, dx, dz, dist, los, tg) {
     case 'bug': case 'spam': chase(); break;
     case 'ghost': {
       if (dist > 8) chase(); else if (dist < 5.5) { mx = -dx / dist; mz = -dz / dist; } else { mx = -dz / dist * 0.7; mz = dx / dist * 0.7; }
-      e.fireT -= dt; if (e.fireT <= 0 && los && dist < 13 && !(e.st.silence > 0)) { e.fireT = rr(1.8, 2.6); const a = Math.atan2(dz, dx); fireEnemyBullet(e.x, e.z, a, 7.5, 9 * dmgScale(), 0xc06bff); if (G.floor >= 4) { fireEnemyBullet(e.x, e.z, a + 0.25, 7.5, 7, 0xc06bff); fireEnemyBullet(e.x, e.z, a - 0.25, 7.5, 7, 0xc06bff); } AUDIO.sfx.eshot(); }
+      e.fireT -= dt; if (e.fireT <= 0 && los && dist < 13 && !(e.st.silence > 0)) { e.fireT = rr(1.8, 2.6); const a = Math.atan2(dz, dx); fireEnemyBullet(e.x, e.z, a, 7.5, 9 * dmgScale(), 0xc06bff); if (G.floor >= 4) { fireEnemyBullet(e.x, e.z, a + 0.25, 7.5, 7 * dmgScale(), 0xc06bff); fireEnemyBullet(e.x, e.z, a - 0.25, 7.5, 7 * dmgScale(), 0xc06bff); } AUDIO.sfx.eshot(); }
       break;
     }
     case 'worm': {
@@ -480,7 +500,9 @@ function spawnBoss(id, x, z, idx, count) {
   const model = buildBossModel(id); model.root.position.set(x, 0, z); scene.add(model.root);
   const light = new THREE.PointLight(acc, 9, 22, 1.3); scene.add(light);
   const ring = new THREE.Mesh(G3.plane, decalRingMat(acc, 8)); ring.scale.setScalar(5); ring.renderOrder = 2; ring.visible = false; scene.add(ring);
-  const hp = (900 + (G.floor - 1) * 260) * (count > 1 ? 0.72 : 1) * (1 + idx * 0.08);
+  const loop = Math.floor((G.floor - 1) / SECTORS.length);
+  const iron = G.dailyMod?.id === 'IRON_CORE' ? 1.35 : 1;
+  const hp = (900 + (G.floor - 1) * 260) * Math.pow(1.35, loop) * iron * (count > 1 ? 0.72 : 1) * (1 + idx * 0.08);
   const e = baseEnemy({ fam: 'boss', boss: true, type: id, meta, def: { name: meta.name, boss: true, elite: true, xp: 60, score: 1500, speed: 2.4, heavy: true }, x, z, r: 2, hp, maxHp: hp, root: model.root, model, mats: model.mats, light, ring, extra: [light, ring],
     color: col, accent: acc, name: meta.name, sub: meta.subtitle, phase: 1, cycle: idx, anim: 'idle', animT: 0, animDur: 1, touch: 18 * dmgScale(), atkT: 2.5 + idx * 1.2, volleyT: 1.5 + idx, intro: 1.8, status: BOSS_STATUS[id], spiralA: 0, yaw: 0 });
   e.invuln = 1.8; e.shadow.scale.set(7.5, 5.2, 1);

@@ -1,6 +1,19 @@
 node_modules/
 build/
+dist-mobile/
 qa/*.png
 .DS_Store
 __pycache__/
 .vercel
+
+# Android & Play Store build artifacts / secrets
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties

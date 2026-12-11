@@ -5,7 +5,8 @@
 const G = {
   mode: 'loading', hero: null, p: null, floor: 1, time: 0, enemies: [], corpses: [], runSeed: 0, sector: null, summons: [], fx: [], pickups: [], shards: [], lines: [], delayed: [], telegraphs: [], hazards: [],
   kills: 0, score: 0, dmgDealt: 0, runTime: 0, hitstop: 0, shake: 0, flow: null, flowTile: -1, portalOpen: false, paused: false, bosses: [], rival: null,
-  stage: 'wings', secretsFound: 0, settings: { shake: true, autofire: false }, smears: [], kick: { x: 0, z: 0 }, combo: 0, comboT: 0, bestCombo: 0,
+  stage: 'wings', secretsFound: 0, settings: typeof SETTINGS !== 'undefined' ? SETTINGS.get() : { shake: true, autofire: false }, smears: [], kick: { x: 0, z: 0 }, combo: 0, comboT: 0, bestCombo: 0,
+  runMode: 'campaign', dailyMod: null, hitsTaken: 0, damageTaken: 0, sectorHits: 0, bossHits: 0, bossesKilled: 0, circuitsSolved: 0, rng: null,
 };
 const input = { up: 0, down: 0, left: 0, right: 0, fire: false, aimX: 1, aimZ: 0, mouseX: 0, mouseY: 0, mouseIn: false, dash: false, stickMove: [0, 0], stickAim: [0, 0], stickAimOn: false, autoFire: false, moves: {}, interact: false };
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpV3 = new THREE.Vector3();
@@ -158,8 +159,9 @@ function createPlayer(h) {
   const silMat = pixelSpriteMat(a.tex, { gain: 1 }); silMat.depthFunc = THREE.GreaterDepth; silMat.opacity = 0.5; silMat.userData.u.uFlash.value = 1; silMat.userData.u.uFlashCol.value.set(h.color);
   const sil = new THREE.Sprite(silMat); sil.center.copy(a.spr.center); sil.renderOrder = 9; scene.add(sil);
   const light = new THREE.PointLight(h.color, 14, 16, 1.1); scene.add(light);
+  const vampHp = G.dailyMod?.id === 'VAMPIRIC' ? Math.max(40, Math.round(st.maxHp * 0.75)) : st.maxHp;
   const p = {
-    x: 0, z: 0, vx: 0, vz: 0, r: 0.5, hero: h, st, hp: st.maxHp, maxHp: st.maxHp, kit: heroKit(h),
+    x: 0, z: 0, vx: 0, vz: 0, r: 0.5, hero: h, st, hp: vampHp, maxHp: vampHp, kit: heroKit(h),
     mods: { dmg: 1, rate: 1, count: 0, pierce: 0, spd: 1, cd: 1, crit: 0, regen: 0, range: 1, magnet: 1, pspeed: 1, status: 0, burst: 0, armor: 1 },
     cds: {}, cdMax: {}, fireT: 0, dashT: 0, dashCd: 0, inv: 0, level: 1, xp: 0, xpNext: 12, buffs: { power: 0, haste: 0, citation: 0, homing: 0 },
     shots: 0, slowT: 0, glm: 'zh', rooted: 0, castT: 0, castFn: null, sprite: a, light, shadow: makeShadow(0.6),
@@ -169,9 +171,10 @@ function createPlayer(h) {
   for (const k of MOVE_KEYS) { p.cds[k] = 0; p.cdMax[k] = 1; }
   return p;
 }
-function cdMul(p) { return (p.hero.cdMul || 1) * p.mods.cd; }
+function cdMul(p) { return (p.hero.cdMul || 1) * p.mods.cd * (G.dailyMod?.id === 'OVERCLOCK' ? 0.75 : 1); }
 function heroDamage(p, mul, target) {
   let d = p.st.dmg * mul * p.mods.dmg * (p.hero.dmgMul || 1);
+  if (G.dailyMod?.id === 'GLASS_CANNON') d *= 1.6;
   if (p.buffs.power > 0) d *= 2;
   if (p.buffs.citation > 0) d *= 1.4;
   if (target) {
@@ -180,7 +183,9 @@ function heroDamage(p, mul, target) {
   }
   let crit = false;
   if (p.hero.variance) d *= rr(p.hero.variance[0], p.hero.variance[1]);
-  if (rand() < (p.hero.crit || 0) + p.mods.crit) { d *= (p.hero.critMul || 2); crit = true; }
+  const critChance = (p.hero.crit || 0) + p.mods.crit + (G.dailyMod?.id === 'HYPER_CRIT' ? 0.3 : 0);
+  const critMul = G.dailyMod?.id === 'HYPER_CRIT' ? Math.max(p.hero.critMul || 2, 2.5) : (p.hero.critMul || 2);
+  if (rand() < critChance) { d *= critMul; crit = true; }
   return [d, crit];
 }
 function enemyDamageTaken(e) {
@@ -496,13 +501,13 @@ function useMove(p, k) {
   const h = p.hero, kit = p.kit[k], pow = p.st.pow, a0 = Math.atan2(p.aimZ, p.aimX), echo = h.cohort === 'echo', rng = p.mods.range * (h.rangeMul || 1);
   switch (k) {
     case 'rapid_fire': {
-      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.32);
+      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.32); HAPTICS.light();
       const n = 3 + p.mods.burst;
       for (let i = 0; i < n; i++) after(i * 0.065, () => { if (p.dead) return; const a = Math.atan2(p.aimZ, p.aimX) + rr(-0.06, 0.06); echo ? firePlayerProj(p, a, { move: 'rapid_fire', dmg: MOVE_BASE[k].dmg, size: 0.85, speed: 27, life: 0.8 }) : firePlayerProj(p, a, { mode: 'legacy', rot: h.weapon.rot, artAngle: h.weapon.artAngle, dmg: MOVE_BASE[k].dmg * h.weapon.dmg, size: h.weapon.size * 0.8, speed: 26, life: 0.75 }); AUDIO.sfx.burst(); muzzleFlash(p, 'rapid_fire'); });
       break;
     }
     case 'sweeping_arc': {
-      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'arc', 0.34); AUDIO.sfx.arc();
+      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'arc', 0.34); AUDIO.sfx.arc(); HAPTICS.medium();
       const R = MOVE_BASE[k].range * Math.sqrt(rng), half = MOVE_BASE[k].arc / 2;
       after(0.09, () => {
         const ax = Math.cos(a0), az = Math.sin(a0);
@@ -526,7 +531,7 @@ function useMove(p, k) {
       break;
     }
     case 'piercing_beam': {
-      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.42); AUDIO.sfx.beam();
+      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.42); AUDIO.sfx.beam(); HAPTICS.medium();
       after(0.12, () => {
         const a = Math.atan2(p.aimZ, p.aimX), dx = Math.cos(a), dz = Math.sin(a), [mx, my, mz] = muzzleWorld(p);
         const len = rayLength(p.x, p.z, dx, dz, MOVE_BASE[k].range * rng);
@@ -549,7 +554,7 @@ function useMove(p, k) {
       break;
     }
     case 'area_pulse': {
-      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'cast', 0.45); AUDIO.sfx.pulse();
+      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'cast', 0.45); AUDIO.sfx.pulse(); HAPTICS.medium();
       after(0.14, () => {
         const R = MOVE_BASE[k].range * Math.sqrt(rng);
         spawnAtlasFx(h.id, 'area_pulse', 'impact', p.x, p.z, { size: R * 2.1, dur: 0.34, y: 0.4, glow: h.color });
@@ -565,7 +570,7 @@ function useMove(p, k) {
       break;
     }
     case 'summon': {
-      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'cast', 0.45); AUDIO.sfx.summon();
+      startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'cast', 0.45); AUDIO.sfx.summon(); HAPTICS.light();
       const [x, z] = aimPoint(p, 6);
       after(0.15, () => {
         const mine = G.summons.filter(s => s.kind === 'turret' && s.mine); while (mine.length >= 2) mine.shift().life = 0;
@@ -575,6 +580,7 @@ function useMove(p, k) {
       break;
     }
     case 'ultimate': {
+      HAPTICS.heavy();
       if (echo) {
         startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.5); AUDIO.sfx.special(); shakeAdd(0.3);
         after(0.16, () => {
@@ -597,7 +603,11 @@ function useMove(p, k) {
 }
 function healPlayer(p, amt) { if (amt <= 0) return; p.hp = Math.min(p.maxHp, p.hp + amt); }
 /* trauma-style shake plus a directional kick (recoil, impacts) that springs back */
-function shakeAdd(v, kx = 0, kz = 0) { if (!G.settings.shake) return; G.shake = Math.max(G.shake, v); G.kick.x += kx; G.kick.z += kz; }
+function shakeAdd(v, kx = 0, kz = 0) {
+  const s = typeof SETTINGS !== 'undefined' ? SETTINGS.get() : G.settings;
+  if (!G.settings.shake || !s.shake || s.reducedMotion) return;
+  G.shake = Math.max(G.shake, v); G.kick.x += kx; G.kick.z += kz;
+}
 
 /* ---------- origin ultimates (each agent's card special) ---------- */
 function useLegacySpecial(p) {

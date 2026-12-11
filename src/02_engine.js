@@ -63,8 +63,10 @@ function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   const W = Math.round(w * DPR), H = Math.round(h * DPR);
-  // integer upscale that lands the short side near 330-400 low-res pixels
-  const scale = Math.max(1, Math.round(Math.min(W, H) / (w < h ? 300 : 360)));
+  const q = typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high';
+  const shortTarget = q === 'low' ? (w < h ? 190 : 230) : q === 'med' ? (w < h ? 240 : 290) : (w < h ? 300 : 360);
+  // integer upscale that lands the short side near target low-res pixels
+  const scale = Math.max(1, Math.round(Math.min(W, H) / shortTarget));
   VIEW.scale = scale; VIEW.lw = Math.ceil(W / scale); VIEW.lh = Math.ceil(H / scale);
   VIEW.cropX = (VIEW.lw * scale - W) / 2 / scale; VIEW.cropY = (VIEW.lh * scale - H) / 2 / scale;
   sceneRT.setSize(VIEW.lw, VIEW.lh);
@@ -106,7 +108,8 @@ function ndcToCss(nx, ny) {
 function renderFrame(dt) {
   particles.mat.uniforms.scale.value = PPU * VIEW.zoom;
   renderer.setRenderTarget(sceneRT); renderer.clear(); renderer.render(scene, camera);
-  bloom.render(renderer, null, sceneRT, dt, false);
+  const q = typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high';
+  if (q !== 'low') bloom.render(renderer, null, sceneRT, dt, false);
   renderer.setRenderTarget(null); pixelBlit.render(renderer);
 }
 
@@ -559,23 +562,35 @@ function frameUV(tex, cols, rows, idx, out) {
 }
 /* thumbnail/agent frame as a data URL for DOM use */
 const thumbCache = {};
+let _thumbCvs = null, _thumbCtx = null;
 function agentThumbURL(id) {
   if (thumbCache[id]) return thumbCache[id];
   const i = BATCH.thumbs.indexOf(id), C = BATCH.layout.cell, img = SHEETS.thumbs.img;
-  const c = document.createElement('canvas'); c.width = c.height = C;
-  c.getContext('2d').drawImage(img, (i % 7) * C, Math.floor(i / 7) * C, C, C, 0, 0, C, C);
-  return (thumbCache[id] = c.toDataURL());
+  if (!_thumbCvs || _thumbCvs.width !== C) {
+    _thumbCvs = document.createElement('canvas'); _thumbCvs.width = _thumbCvs.height = C;
+    _thumbCtx = _thumbCvs.getContext('2d', { willReadFrequently: true });
+  } else {
+    _thumbCtx.clearRect(0, 0, C, C);
+  }
+  _thumbCtx.drawImage(img, (i % 7) * C, Math.floor(i / 7) * C, C, C, 0, 0, C, C);
+  return (thumbCache[id] = _thumbCvs.toDataURL());
 }
 const fxIconCache = {};
+let _fxCvs = null, _fxCtx = null;
 function moveIconURL(id, move) {
   const k = id + move; if (fxIconCache[k]) return fxIconCache[k];
   const T = AGENT_TEX[id]; if (!T) return '';
   const r = BATCH.layout.moves.indexOf(move), F = BATCH.layout.fxCell;
-  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+  if (!_fxCvs) {
+    _fxCvs = document.createElement('canvas'); _fxCvs.width = _fxCvs.height = 64;
+    _fxCtx = _fxCvs.getContext('2d', { willReadFrequently: true }); _fxCtx.imageSmoothingEnabled = false;
+  } else {
+    _fxCtx.clearRect(0, 0, 64, 64);
+  }
   const col = move === 'area_pulse' || move === 'sweeping_arc' ? 3 : move === 'piercing_beam' ? 1 : 2; // pick the most readable frame
   const src = move === 'area_pulse' ? 12 + 2 : col; // pulse uses its impact ring
-  g.drawImage(T.fxImg, src * F + F * 0.1, r * F + F * 0.1, F * 0.8, F * 0.8, 0, 0, 64, 64);
-  return (fxIconCache[k] = c.toDataURL());
+  _fxCtx.drawImage(T.fxImg, src * F + F * 0.1, r * F + F * 0.1, F * 0.8, F * 0.8, 0, 0, 64, 64);
+  return (fxIconCache[k] = _fxCvs.toDataURL());
 }
 
 /* ---------- GPU particles ---------- */
@@ -601,6 +616,13 @@ const particles = (() => {
   const P = []; for (let i = 0; i < PMAX; i++) P.push({ life: 0, max: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, s: 0.2, r: 1, g: 1, b: 1, drag: 2, grav: 0 });
   let cursor = 0; const c = new THREE.Color();
   function emit(x, y, z, color, n, o = {}) {
+    const q = typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high';
+    const qm = q === 'low' ? 0.35 : q === 'med' ? 0.7 : 1;
+    if (qm < 1) {
+      const scaled = n * qm;
+      n = Math.floor(scaled) + (Math.random() < (scaled % 1) ? 1 : 0);
+      if (n <= 0) return;
+    }
     c.set(color);
     for (let k = 0; k < n; k++) {
       const p = P[cursor]; cursor = (cursor + 1) % PMAX;
@@ -632,20 +654,79 @@ const particles = (() => {
   return { emit, update, mat, clear };
 })();
 
+/* ---------- tactile haptics (Capacitor Haptics + navigator.vibrate fallback) ---------- */
+const HAPTICS = (() => {
+  let lastT = 0;
+  function enabled(minGap = 45) {
+    const s = typeof SETTINGS !== 'undefined' ? SETTINGS.get() : null;
+    if (s && (!s.haptics || s.reducedMotion)) return false;
+    const now = performance.now();
+    if (now - lastT < minGap) return false;
+    lastT = now;
+    return true;
+  }
+  function cap() { return window.Capacitor?.Plugins?.Haptics || null; }
+  function impact(style, fallbackMs, minGap = 45) {
+    if (!enabled(minGap)) return;
+    const h = cap();
+    if (h?.impact) { try { h.impact({ style }).catch?.(() => { }); return; } catch (e) { } }
+    try { navigator.vibrate?.(fallbackMs); } catch (e) { }
+  }
+  function notify(type, fallbackPattern, minGap = 80) {
+    if (!enabled(minGap)) return;
+    const h = cap();
+    if (h?.notification) { try { h.notification({ type }).catch?.(() => { }); return; } catch (e) { } }
+    try { navigator.vibrate?.(fallbackPattern); } catch (e) { }
+  }
+  return {
+    light: () => impact('LIGHT', 8, 35),
+    medium: () => impact('MEDIUM', 18, 55),
+    heavy: () => impact('HEAVY', 32, 70),
+    success: () => notify('SUCCESS', [14, 40, 22], 80),
+    error: () => notify('ERROR', [26, 40, 26], 80),
+  };
+})();
+
 /* ---------- procedural audio ---------- */
 const AUDIO = (() => {
   let ctx = null, master = null, sfxBus = null, musicBus = null, muted = false, noiseBuf = null, musicTimer = null;
+  const vol = { master: 0.85, sfx: 0.8, music: 0.5 };
+  if (typeof SETTINGS !== 'undefined') {
+    const s = SETTINGS.get();
+    vol.master = s.masterVol ?? 0.85;
+    vol.sfx = s.sfxVol ?? 0.8;
+    vol.music = s.musicVol ?? 0.5;
+  }
   try { muted = localStorage.getItem('ad_muted') === '1'; } catch (e) { }
+  function applyGains() {
+    if (!ctx) return;
+    if (master) master.gain.value = muted ? 0 : vol.master;
+    if (sfxBus) sfxBus.gain.value = vol.sfx * 0.68;
+    if (musicBus) musicBus.gain.value = vol.music * 0.44;
+  }
   function init() {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     ctx = new AC();
-    master = ctx.createGain(); master.gain.value = muted ? 0 : 0.8; master.connect(ctx.destination);
+    master = ctx.createGain(); master.connect(ctx.destination);
     const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.connect(master);
-    sfxBus = ctx.createGain(); sfxBus.gain.value = 0.55; sfxBus.connect(comp);
-    musicBus = ctx.createGain(); musicBus.gain.value = 0.22; musicBus.connect(comp);
+    sfxBus = ctx.createGain(); sfxBus.connect(comp);
+    musicBus = ctx.createGain(); musicBus.connect(comp);
+    applyGains();
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  function setVolumes(opts = {}) {
+    if (typeof opts.master === 'number') vol.master = clamp(opts.master, 0, 1);
+    if (typeof opts.sfx === 'number') vol.sfx = clamp(opts.sfx, 0, 1);
+    if (typeof opts.music === 'number') vol.music = clamp(opts.music, 0, 1);
+    applyGains();
+  }
+  function suspend() {
+    if (ctx && ctx.state === 'running') { try { ctx.suspend(); } catch (e) { } }
+  }
+  function resume() {
+    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { } }
   }
   const last = {};
   function throttle(k, ms) { const t = performance.now(); if (last[k] && t - last[k] < ms) return true; last[k] = t; return false; }
@@ -693,6 +774,26 @@ const AUDIO = (() => {
     trap() { if (throttle('trap', 200)) return; noise(0.3, 0.25, 1500, 300, 1.2); },
     status() { if (throttle('status', 150)) return; tone('triangle', 900, 1400, 0.1, 0.05); },
     land() { noise(0.2, 0.35, 200, 60, 0.8, 0, 'lowpass'); tone('sine', 90, 40, 0.2, 0.2); },
+    combo(n = 10) {
+      if (throttle('combo', 160)) return;
+      const tier = n >= 50 ? 2 : n >= 25 ? 1 : 0;
+      const base = [440, 523.25, 659.25][tier];
+      const notes = tier === 2 ? [0, 4, 7, 12, 16] : tier === 1 ? [0, 4, 7, 12] : [0, 4, 7];
+      notes.forEach((s, i) => tone('triangle', base * 2 ** (s / 12), base * 2 ** (s / 12) * 1.01, 0.16, 0.09, i * 0.045));
+    },
+    achieve() {
+      [0, 4, 7, 11, 12].forEach((s, i) => tone('sine', 587.33 * 2 ** (s / 12), 587.33 * 2 ** (s / 12), 0.24, 0.085, i * 0.06));
+      tone('triangle', 293.66, 587.33, 0.35, 0.06, 0.04);
+    },
+    victory() {
+      [0, 4, 7, 11, 12, 16, 19].forEach((s, i) => tone('triangle', 392 * 2 ** (s / 12), 392 * 2 ** (s / 12) * 1.005, 0.38, 0.09, i * 0.075));
+      tone('sine', 196, 196, 0.9, 0.12, 0.05);
+    },
+    lowHp() {
+      if (throttle('lowHp', 950)) return;
+      tone('sine', 110, 75, 0.12, 0.14, 0);
+      tone('sine', 95, 65, 0.14, 0.11, 0.16);
+    },
   };
   /* generative score: biome-keyed arpeggio over a filtered drone */
   const MODES = { minor: [0, 3, 5, 7, 10, 12, 15, 17], dorian: [0, 2, 3, 7, 9, 12, 14, 15], phrygian: [0, 1, 5, 7, 8, 12, 13, 17], lydian: [0, 4, 6, 7, 11, 12, 16, 18] };
@@ -728,7 +829,7 @@ const AUDIO = (() => {
     musicTimer = { iv: setInterval(tick, step * 1000), nodes: [drone, drone2, lfo], gain: dg };
   }
   function stopMusic() { if (musicTimer) { clearInterval(musicTimer.iv); musicTimer.nodes.forEach(o => { try { o.stop(); } catch (e) { } }); musicTimer = null; } }
-  function toggleMute() { muted = !muted; try { localStorage.setItem('ad_muted', muted ? '1' : '0'); } catch (e) { } if (master) master.gain.value = muted ? 0 : 0.8; return muted; }
-  return { init, sfx, startMusic, stopMusic, toggleMute, get muted() { return muted; } };
+  function toggleMute() { muted = !muted; try { localStorage.setItem('ad_muted', muted ? '1' : '0'); } catch (e) { } if (master) master.gain.value = muted ? 0 : vol.master; return muted; }
+  return { init, sfx, startMusic, stopMusic, toggleMute, setVolumes, suspend, resume, get muted() { return muted; } };
 })();
 const MUSIC_KEYS = { core_facility: { root: 55, mode: 'minor' }, shadow_realm: { root: 49, mode: 'phrygian' }, voltage_foundry: { root: 58.27, mode: 'dorian' }, inferno_depths: { root: 51.91, mode: 'phrygian' }, glacial_vault: { root: 61.74, mode: 'lydian' }, toxic_hive: { root: 46.25, mode: 'dorian' }, astral_rift: { root: 41.2, mode: 'lydian' }, chrono_spire: { root: 65.41, mode: 'minor' } };

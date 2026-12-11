@@ -99,6 +99,29 @@ Eight sectors in four Locks, each a branching dungeon: a threshold, an upper and
 - **Bosses and CPU units are procedural 3D rigs** (`src/05b_models.js`), modelled on the Batch 08 concept board: panel-lined PBR armour with rim lighting, per-boss signature parts (Core Tyrant's gatlings and reactor, Shadow Weaver's blade legs, Storm Colossus's tesla horns, Inferno Queen's flame wings, Frost Warden's serpent body, Toxic Broodlord's carapace, Void Archon's eye and tentacles, Time Keeper's working clock, Nexus Angel's wings and spear, Final Sentinel's orbiting blades and final-form wings). They animate through idle, walk, attack, stagger, phase and death (parts shatter and tumble), shift palette each phase, and lean toward the camera so their fronts read from the top-down view.
 - **Rivals:** the Four Locks guardians are corrupted copies of other agents from the roster, guarding the upper relay.
 
+## v3.1 Trending & Replayability
+
+- **Daily Seeded Challenge:** deterministic daily dungeon seed (`DAILY.todaySeed()`) with rotating daily modifiers (e.g. Overclock, Swarm Protocol, Glass Cannon), UTC reset countdown, and a local daily leaderboard.
+- **Endless Overdrive:** unlockable post-victory or selectable directly from the roster; loop past Sector 8 (`Sector 9 ∞+`) with escalating enemy scaling and overdrive rewards.
+- **18 Achievements & Account Rank:** unlock milestones across combat, chains, secrets, Daily runs, and Endless depth to earn XP and climb account ranks.
+- **Agent Mastery & Codex:** per-agent mastery levels, best scores, and best grades tracked across all 28 agents, browsable alongside achievements, the 10-boss/3-rival Bestiary, and the Daily Board inside the native `<dialog>` Codex.
+- **S+ / S / A / B / C Shareable Run Cards:** every run receives a grade stamp and exports an 800×440 shareable PNG Run Card via Web Share / Capacitor Share (or direct download fallback).
+- **Floating Twin-Stick Mobile Controls & Settings:** responsive portrait/landscape touch HUD with floating or fixed thumbsticks, non-overlapping radial skill arc, Auto-Fire toggle, haptic feedback, and a native `<dialog>` Settings modal (Master/SFX/Music volume, High/Med/Low graphics, stick mode, screen shake, haptics, reduced motion).
+
+## Android & Google Play Store
+
+Agent Dungeon ships as an offline-bundled **Capacitor 7** Android app (`com.collectiveai.agentdungeon`):
+
+```bash
+npm run build:mobile        # build offline dist-mobile/ bundle (local Three.js + PixiJS)
+npm run android:sync        # build mobile bundle + sync Capacitor Android project
+npm run android:apk         # build debug APK (android/app/build/outputs/apk/debug/app-debug.apk)
+npm run android:aab         # build Play Store AAB (android/app/build/outputs/bundle/release/app-release.aab)
+npm run test:playstore      # offline Playwright QA across desktop, mobile portrait/landscape & screenshots
+```
+
+Release documentation: [Play Store Launch Checklist](play-store/LAUNCH_CHECKLIST.md) · [Privacy Policy](privacy-policy.html) · [Store Listing](play-store/STORE_LISTING.md) · [Data Safety](play-store/DATA_SAFETY.md).
+
 ## Repo layout
 
 ```

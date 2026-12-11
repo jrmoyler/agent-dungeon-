@@ -323,6 +323,12 @@ async function initWeather() {
   }
   const wrap = (v, m) => ((v % m) + m) % m;
   function update(dt, t) {
+    const st = typeof SETTINGS !== 'undefined' ? SETTINGS.get() : null;
+    if (st && (st.graphics === 'low' || st.reducedMotion)) {
+      if (cv.style.display !== 'none') cv.style.display = 'none';
+      return;
+    }
+    if (cv.style.display === 'none') cv.style.display = '';
     if (!cfg) return;
     const ppu = PPU * VIEW.zoom, cx = VIEW.tx * ppu, cy = VIEW.tz * Math.sin(CAM_PITCH) * ppu, Wp = W + PAD, Hp = H + PAD;
     for (const p of drops) {
