@@ -4,8 +4,15 @@
    director), telegraphed attacks, 10 bosses with Batch 09 state
    animation, Four Locks rival guardians, enemy fire and player harm.
 ------------------------------------------------------------------- */
-const sectorScale = () => 1 + (G.floor - 1) * 0.28;
-const dmgScale = () => 1 + (G.floor - 1) * 0.12;
+const sectorScale = () => {
+  const loop = Math.floor((G.floor - 1) / SECTORS.length);
+  const iron = G.dailyMod?.id === 'IRON_CORE' ? 1.35 : 1;
+  return (1 + (G.floor - 1) * 0.28) * Math.pow(1.35, loop) * iron;
+};
+const dmgScale = () => {
+  const loop = Math.floor((G.floor - 1) / SECTORS.length);
+  return (1 + (G.floor - 1) * 0.12) * Math.pow(1.22, loop);
+};
 
 /* ---------- enemy bullets ---------- */
 const EPOOL = [];
@@ -114,12 +121,19 @@ function damageEnemy(e, d, crit, kx = 0, kz = 0, o = {}) {
   // under sustained fire a boss flickers instead of turning into a solid white blob
   if (!e.boss) e.flash = 0.09; else if (G.time - (e.lastFlash || 0) > 0.14) { e.flash = 0.05; e.lastFlash = G.time; }
   if (!e.def.boss && !e.def.heavy) { const l = Math.hypot(kx, kz) || 1, kb = (o.knock ?? 3.5) * (e.def.elite ? 0.4 : 1); e.knock[0] += kx / l * kb; e.knock[1] += kz / l * kb; }
-  floatText(e.x, e.z, Math.round(d) + (crit ? '!' : ''), crit ? 'crit' : '', e.def.boss ? 5.5 : 2.2);
+  floatText(e.x, e.z, crit ? `CRIT! ${Math.round(d)}` : String(Math.round(d)), crit ? 'crit' : '', e.def.boss ? 5.5 : 2.2);
   e.hitP = 1;
-  // sparks spray along the hit direction; a white core sells the impact
+  // sparks spray along the hit direction; crits burst with a gold-white starburst + chroma kick
   const kl = Math.hypot(kx, kz) || 1, sdir = [kx / kl * 7, kz / kl * 7];
-  particles.emit(e.x, 1, e.z, G.p.hero.color, crit ? 9 : 5, { speed: 2.5, life: 0.25, size: 0.2, dir: sdir, grav: 4 });
-  particles.emit(e.x, 1.05, e.z, 0xffffff, crit ? 4 : 2, { speed: 1.5, life: 0.12, size: 0.18, dir: sdir, grav: 0 });
+  particles.emit(e.x, 1, e.z, G.p.hero.color, crit ? 10 : 5, { speed: 2.5, life: 0.25, size: 0.2, dir: sdir, grav: 4 });
+  particles.emit(e.x, 1.05, e.z, 0xffffff, crit ? 5 : 2, { speed: 1.5, life: 0.12, size: 0.18, dir: sdir, grav: 0 });
+  if (crit) {
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * 6.283 + rand() * 0.25;
+      particles.emit(e.x, 1.15, e.z, i % 2 ? 0xffffff : 0xffe45a, 1, { speed: 1.5, life: 0.24, size: 0.26, grav: 0, dir: [Math.cos(a) * 8.5, Math.sin(a) * 8.5] });
+    }
+    VFX.chroma(0.28); VFX.ring(e.x, e.z, 1.4, 0xffe066, 0.22);
+  }
   AUDIO.sfx.hit();
   if (crit) G.hitstop = Math.max(G.hitstop, 0.035);
   if (e.boss) bossOnHit(e, d);
@@ -134,15 +148,29 @@ function alertGroup(e) {
 }
 function killEnemy(e) {
   e.alive = false; G.kills++;
+  if (e.boss) G.bossesKilled++;
   G.combo++; G.comboT = 2.6; G.bestCombo = Math.max(G.bestCombo, G.combo);
-  G.score += (e.def.score || 30) * (1 + G.floor * 0.2) * (1 + Math.min(G.combo, 30) * 0.05);
+  const scoreMul = G.dailyMod?.id === 'SWARM_PROTOCOL' ? 1.35 : 1;
+  G.score += (e.def.score || 30) * (1 + G.floor * 0.2) * (1 + Math.min(G.combo, 30) * 0.05) * scoreMul;
+  if (G.dailyMod?.id === 'VAMPIRIC' && G.p && !G.p.dead) healPlayer(G.p, G.p.maxHp * 0.04);
   const c = e.color ?? (e.type === 'ghost' ? 0xb07aff : e.type === 'worm' ? 0x40ff9a : e.type === 'sentinel' ? 0xffb020 : e.type === 'spam' ? 0xffaa33 : 0xff3344);
   particles.emit(e.x, 0.9, e.z, c, e.boss ? 180 : 26, { speed: e.boss ? 14 : 7, life: e.boss ? 1.4 : 0.6, size: e.boss ? 0.5 : 0.3, up: 1.6 });
   AUDIO.sfx.kill(); shakeAdd(e.boss ? 1.2 : 0.22);
+  if (G.combo === 5 || G.combo === 10 || G.combo === 25 || (G.combo >= 50 && G.combo % 25 === 0)) {
+    if (G.combo >= 10) { AUDIO.sfx.combo(G.combo); if (G.p) VFX.ring(G.p.x, G.p.z, 3.0, 0xffe066, 0.35); }
+    window.__onKillStreak?.(G.combo);
+  }
   flashLight(e.x, 1.2, e.z, c, e.boss ? 120 : 26, e.boss ? 0.6 : 0.16, e.boss ? 18 : 8); shockRing(e.x, e.z, e.boss ? 7 : 1.6, c, e.boss ? 0.7 : 0.28);
   debrisBurst(e.x, e.z, [c, 0x2a3350, 0xffffff], e.boss ? 30 : 8, e.boss ? 1.6 : 1);
+  if (e.boss) {
+    VFX.shock(e.x, e.z, 1.15); VFX.chroma(0.9); VFX.flash(0.45); VFX.zoomPunch(0.1);
+    VFX.ring(e.x, e.z, 9.5, e.accent || c, 0.8); VFX.scorch(e.x, e.z, 4.2, e.accent || c);
+  } else if (e.rival || e.def.elite) {
+    VFX.chroma(0.35); VFX.ring(e.x, e.z, 3.2, c, 0.4); VFX.scorch(e.x, e.z, 2.0, c);
+  }
   if (!e.boss && (e.def.elite || G.combo % 10 === 0)) G.hitstop = Math.max(G.hitstop, 0.05);
-  if (e.boss || e.rival) { AUDIO.sfx.boom(); G.hitstop = 0.25; }
+  if (e.boss || e.rival) { AUDIO.sfx.boom(); G.hitstop = 0.25; HAPTICS.heavy(); }
+  else if (e.def.elite) { HAPTICS.medium(); }
   // dissolve out instead of popping
   G.corpses.push({ e, t: 0, dur: e.boss || e.rival ? 1.3 : 0.45 });
   if (e.st && e.st.construct > 0 || G.p.hero.hitStatus === 'construct') {
@@ -154,6 +182,9 @@ function killEnemy(e) {
   const chance = e.boss ? 1 : e.rival ? 1 : e.def.elite ? 0.3 : 0.06;
   if (rand() < chance) spawnPickup(e.x, e.z);
   if (e.boss || e.rival) for (let i = 0; i < 2; i++) spawnPickup(e.x + rr(-2, 2), e.z + rr(-2, 2));
+  if (typeof META !== 'undefined') {
+    META.onEvent('kill', { type: e.type, fam: e.fam, name: e.name, boss: !!e.boss, rival: !!e.rival, elite: !!e.def?.elite, combo: G.combo, heroId: G.p?.hero?.id, bossHits: G.bossHits });
+  }
 }
 function removeEnemyVisuals(e) {
   if (e.root) { scene.remove(e.root); e.mats.forEach(m => m.dispose()); if (e.debris) e.debris.forEach(d => d.o.material && d.o.material.dispose()); }
@@ -275,12 +306,18 @@ function hurtPlayer(raw) {
   if (G.shield) { particles.emit(p.x, 1, p.z, 0xffb050, 8, { speed: 3, life: 0.3 }); return; }
   let d = raw * (1 - p.st.def * (p.st8.fracture > 0 ? 0.5 : 1)) * (p.hero.takenMul || 1) * p.mods.armor;
   if (p.st8.mark > 0) d *= 1.25;
+  if (G.dailyMod?.id === 'GLASS_CANNON') d *= 1.5;
+  else if (G.dailyMod?.id === 'IRON_CORE') d *= 0.75;
+  G.hitsTaken++; G.damageTaken += d; G.sectorHits++;
+  if (G.stage === 'boss') G.bossHits++;
   p.hp -= d; p.inv = 0.55; p.hurtFlash = 0.25; shakeAdd(0.4); p.sq = 0.16; G.hurtT = 0.22; G.hitstop = Math.max(G.hitstop, 0.04);
-  floatText(p.x, p.z, '-' + Math.round(d), 'hurt', 2.8); AUDIO.sfx.hurt();
+  VFX.chroma(0.32); VFX.zoomPunch(0.03);
+  floatText(p.x, p.z, '-' + Math.round(d), 'hurt', 2.8); AUDIO.sfx.hurt(); HAPTICS.medium();
   particles.emit(p.x, 1, p.z, 0xff2244, 14, { speed: 5, life: 0.4 });
   if (!p.atk) setReact(p, 'hurt', 0.28);
   const hEl = document.getElementById('hurt'); hEl.classList.remove('on'); void hEl.offsetWidth; hEl.classList.add('on');
-  if (p.hp <= 0) { p.hp = 0; playerDie(); }
+  if (p.hp <= 0) { p.hp = 0; HAPTICS.heavy(); playerDie(); }
+  else if (p.hp / p.maxHp < 0.28) AUDIO.sfx.lowHp();
 }
 function applyPlayerStatus(kind, dur, src) {
   const p = G.p; if (!kind || p.dead) return;
@@ -351,7 +388,7 @@ function cpuAI(e, dt, dx, dz, dist, los) {
       break;
     }
     case 'bomber':
-      if (e.state === 'fuse') { e.stateT -= dt; e.flash = Math.sin(e.stateT * 40) > 0 ? 0.06 : 0; if (e.stateT <= 0) { e.hp = 0; const x = e.x, z = e.z; shockRing(x, z, 2.8, e.color, 0.4); particles.emit(x, 0.8, z, 0xffae44, 50, { speed: 9, life: 0.5, size: 0.4 }); AUDIO.sfx.boom(); shakeAdd(0.5); if (Math.hypot(G.p.x - x, G.p.z - z) < 2.9) hurtPlayer(22 * dmgScale()); for (const o of G.enemies) if (o !== e && o.alive && Math.hypot(o.x - x, o.z - z) < 2.8) { o.hp -= 20; } killEnemy(e); } }
+      if (e.state === 'fuse') { e.stateT -= dt; e.flash = Math.sin(e.stateT * 40) > 0 ? 0.06 : 0; if (e.stateT <= 0) { e.hp = 0; const x = e.x, z = e.z; shockRing(x, z, 2.8, e.color, 0.4); VFX.shock(x, z, 0.65); VFX.chroma(0.42); VFX.scorch(x, z, 2.3, 0xff7a2a); particles.emit(x, 0.8, z, 0xffae44, 50, { speed: 9, life: 0.5, size: 0.4 }); AUDIO.sfx.boom(); shakeAdd(0.5); if (Math.hypot(G.p.x - x, G.p.z - z) < 2.9) hurtPlayer(22 * dmgScale()); for (const o of G.enemies) if (o !== e && o.alive && Math.hypot(o.x - x, o.z - z) < 2.8) { damageEnemy(o, 20 * dmgScale(), false, o.x - x, o.z - z); } killEnemy(e); } }
       else { ap(1.9); if (dist < 1.8) { e.state = 'fuse'; e.stateT = 0.8; floatText(e.x, e.z, '!!', 'warn', 2.6); AUDIO.sfx.warn(); } }
       break;
     case 'elite': orb(dist > 5 ? 0.8 : -0.3); if (ready && dist < 14) { e.fireT = (G.time % 4.8) < 2.3 ? 0.9 : 1.4; cpuFire(e, (G.time % 4.8) < 2.3 ? 'burst' : 'beam', Math.atan2(dz, dx)); } break;
@@ -375,7 +412,7 @@ function faunaAI(e, dt, dx, dz, dist, los, tg) {
     case 'bug': case 'spam': chase(); break;
     case 'ghost': {
       if (dist > 8) chase(); else if (dist < 5.5) { mx = -dx / dist; mz = -dz / dist; } else { mx = -dz / dist * 0.7; mz = dx / dist * 0.7; }
-      e.fireT -= dt; if (e.fireT <= 0 && los && dist < 13 && !(e.st.silence > 0)) { e.fireT = rr(1.8, 2.6); const a = Math.atan2(dz, dx); fireEnemyBullet(e.x, e.z, a, 7.5, 9 * dmgScale(), 0xc06bff); if (G.floor >= 4) { fireEnemyBullet(e.x, e.z, a + 0.25, 7.5, 7, 0xc06bff); fireEnemyBullet(e.x, e.z, a - 0.25, 7.5, 7, 0xc06bff); } AUDIO.sfx.eshot(); }
+      e.fireT -= dt; if (e.fireT <= 0 && los && dist < 13 && !(e.st.silence > 0)) { e.fireT = rr(1.8, 2.6); const a = Math.atan2(dz, dx); fireEnemyBullet(e.x, e.z, a, 7.5, 9 * dmgScale(), 0xc06bff); if (G.floor >= 4) { fireEnemyBullet(e.x, e.z, a + 0.25, 7.5, 7 * dmgScale(), 0xc06bff); fireEnemyBullet(e.x, e.z, a - 0.25, 7.5, 7 * dmgScale(), 0xc06bff); } AUDIO.sfx.eshot(); }
       break;
     }
     case 'worm': {
@@ -480,12 +517,17 @@ function spawnBoss(id, x, z, idx, count) {
   const model = buildBossModel(id); model.root.position.set(x, 0, z); scene.add(model.root);
   const light = new THREE.PointLight(acc, 9, 22, 1.3); scene.add(light);
   const ring = new THREE.Mesh(G3.plane, decalRingMat(acc, 8)); ring.scale.setScalar(5); ring.renderOrder = 2; ring.visible = false; scene.add(ring);
-  const hp = (900 + (G.floor - 1) * 260) * (count > 1 ? 0.72 : 1) * (1 + idx * 0.08);
+  const loop = Math.floor((G.floor - 1) / SECTORS.length);
+  const iron = G.dailyMod?.id === 'IRON_CORE' ? 1.35 : 1;
+  const hp = (900 + (G.floor - 1) * 260) * Math.pow(1.35, loop) * iron * (count > 1 ? 0.72 : 1) * (1 + idx * 0.08);
   const e = baseEnemy({ fam: 'boss', boss: true, type: id, meta, def: { name: meta.name, boss: true, elite: true, xp: 60, score: 1500, speed: 2.4, heavy: true }, x, z, r: 2, hp, maxHp: hp, root: model.root, model, mats: model.mats, light, ring, extra: [light, ring],
     color: col, accent: acc, name: meta.name, sub: meta.subtitle, phase: 1, cycle: idx, anim: 'idle', animT: 0, animDur: 1, touch: 18 * dmgScale(), atkT: 2.5 + idx * 1.2, volleyT: 1.5 + idx, intro: 1.8, status: BOSS_STATUS[id], spiralA: 0, yaw: 0 });
   e.invuln = 1.8; e.shadow.scale.set(7.5, 5.2, 1);
   shockRing(x, z, 5, acc, 0.7); particles.emit(x, 0.3, z, acc, 60, { speed: 10, life: 0.9, size: 0.45, up: 0.4 });
-  G.enemies.push(e); G.bosses.push(e); return e;
+  VFX.shock(x, z, 0.9); VFX.chroma(0.55); VFX.ring(x, z, 7.0, acc, 0.7); VFX.scorch(x, z, 3.2, acc);
+  G.enemies.push(e); G.bosses.push(e);
+  if (idx === 0) window.__onBossIntro?.(e);
+  return e;
 }
 function bossAnim(e, name, dur) { e.anim = name; e.animT = 0; e.animDur = dur; }
 function bossOnHit(e, d) { if (e.anim === 'idle' && d > e.maxHp * 0.012) bossAnim(e, 'stagger', 0.33); }
@@ -493,6 +535,7 @@ function bossOnHit(e, d) { if (e.anim === 'idle' && d > e.maxHp * 0.012) bossAni
 function bossSigFx(e, x, z, size) {
   const c = e.accent, fx = e.model.fx;
   shockRing(x, z, size * 0.6, c, 0.45); shockRing(x, z, size * 0.35, 0xffffff, 0.3);
+  VFX.ring(x, z, size * 0.75, c, 0.45); VFX.scorch(x, z, Math.min(3.5, size * 0.48), c); VFX.chroma(0.22);
   const n = Math.round(14 + size * 4);
   if (fx === 'fire') particles.emit(x, 0.3, z, 0xff7a2a, n, { speed: 5, life: 0.8, size: 0.5, grav: -4, lift: 3 });
   else if (fx === 'frost') particles.emit(x, 0.5, z, 0xd4f9ff, n, { speed: 7, life: 0.6, size: 0.3, grav: 6, lift: 4 });
@@ -512,6 +555,7 @@ function bossUpdate(e, dt) {
   if (ph !== e.phase) {
     e.phase = ph; bossAnim(e, 'phase', 1.25); setModelPhase(e.model, ph); e.invuln = 1.0; showBanner(e.name, ph === 3 ? 'Final phase' : 'Phase 2'); shakeAdd(0.9); AUDIO.sfx.boss();
     shockRing(e.x, e.z, 9, e.accent, 0.6); if (dist < 7) { p.vx += dx / dist * 18; p.vz += dz / dist * 18; }
+    VFX.shock(e.x, e.z, 1.1); VFX.chroma(0.85); VFX.flash(0.42); VFX.zoomPunch(0.08); VFX.ring(e.x, e.z, 10.5, e.accent, 0.75); VFX.scorch(e.x, e.z, 4.0, e.accent); G.hitstop = Math.max(G.hitstop, 0.07);
     const adds = BOSS_ADDS[e.type]; for (let i = 0; i < 1 + ph; i++) { const a = rand() * 6.28; const sx = e.x + Math.cos(a) * 4, sz = e.z + Math.sin(a) * 4; if (!solidAt(sx, sz)) { const n = spawnEnemy(adds[i % adds.length], sx, sz, 900 + e.cycle); n.aggro = true; } }
   }
   if (e.intro > 0) { e.intro -= dt; return; }

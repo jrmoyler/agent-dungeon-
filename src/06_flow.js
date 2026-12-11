@@ -75,11 +75,13 @@ function buildCache() {
 }
 function claimCache() {
   const c = G.cache, p = G.p; c.claimed = true; G.secretsFound++;
-  AUDIO.sfx.secret(); healPlayer(p, p.maxHp * 0.4); G.score += 600 * (1 + G.floor * 0.2); p.buffs.power = Math.max(p.buffs.power, 10);
+  const scoreMul = G.dailyMod?.id === 'SWARM_PROTOCOL' ? 1.35 : 1;
+  AUDIO.sfx.secret(); HAPTICS.success(); healPlayer(p, p.maxHp * 0.4); G.score += 600 * (1 + G.floor * 0.2) * scoreMul; p.buffs.power = Math.max(p.buffs.power, 10);
   particles.emit(c.x, 1, c.z, BIOMES[world.biome].accent, 60, { speed: 8, life: 0.8, size: 0.4 }); shockRing(c.x, c.z, 4, 0xffffff, 0.5);
   G.pendingLevels = (G.pendingLevels || 0) + 1;
   showBanner('Secret cache', 'Shield restored · Overclocked · Free upgrade');
   scene.remove(c.g);
+  if (typeof META !== 'undefined') META.onEvent('secret', { floor: G.floor });
 }
 
 /* ---------- traps (Batch 09 timed sector hazards) ---------- */
@@ -124,16 +126,18 @@ function trapParticle(tr) {
 function nearestSwitch() { const p = G.p; let best = null, bd = 2.6; for (const s of world.switches) { const d = Math.hypot(s.x - p.x, s.z - p.z); if (d < bd) { bd = d; best = s; } } return best; }
 function interactSwitch(sw) {
   const P = world.puzzle; if (P.solved) { toast('<b>Circuit solved</b><span>Traps are offline</span>'); return; }
-  if (G.rival && G.rival.alive && Math.hypot(G.rival.x - sw.x, G.rival.z - sw.z) < 16) { AUDIO.sfx.switchBad(); toast(`<b>Locked</b><span>${G.rival.name} guards this circuit</span>`); return; }
+  if (G.rival && G.rival.alive && Math.hypot(G.rival.x - sw.x, G.rival.z - sw.z) < 16) { AUDIO.sfx.switchBad(); HAPTICS.error(); toast(`<b>Locked</b><span>${G.rival.name} guards this circuit</span>`); return; }
   const expected = P.steps[P.idx];
   if (sw.id === expected) {
-    P.idx++; sw.on = true; sw.coreM.emissiveIntensity = 4; AUDIO.sfx.switchOn(); shockRing(sw.x, sw.z, 3, BIOMES[world.biome].accent, 0.4);
+    P.idx++; sw.on = true; sw.coreM.emissiveIntensity = 4; AUDIO.sfx.switchOn(); HAPTICS.light(); shockRing(sw.x, sw.z, 3, BIOMES[world.biome].accent, 0.4);
     if (P.idx >= P.steps.length) {
-      P.solved = true; world.trapsOff = true; openSeal(); G.flowDirty = true; AUDIO.sfx.gate();
-      showBanner('Circuit solved', world.secret ? 'Traps offline · A sealed wall cracks open' : 'Traps offline'); G.score += 300;
+      P.solved = true; world.trapsOff = true; openSeal(); G.flowDirty = true; G.circuitsSolved++; AUDIO.sfx.gate(); HAPTICS.success();
+      const scoreMul = G.dailyMod?.id === 'SWARM_PROTOCOL' ? 1.35 : 1;
+      showBanner('Circuit solved', world.secret ? 'Traps offline · A sealed wall cracks open' : 'Traps offline'); G.score += 300 * scoreMul;
+      if (typeof META !== 'undefined') META.onEvent('circuit', { floor: G.floor });
     } else toast(`<b>Relay ${P.idx}/${P.steps.length}</b><span>Next: ${P.steps[P.idx] === 'north' ? 'upper' : 'lower'} passage</span>`);
   } else {
-    P.idx = sw.id === P.steps[0] ? 1 : 0; AUDIO.sfx.switchBad();
+    P.idx = sw.id === P.steps[0] ? 1 : 0; AUDIO.sfx.switchBad(); HAPTICS.error();
     for (const s of world.switches) { s.on = false; s.coreM.emissiveIntensity = 1.2; }
     if (P.idx === 1) { sw.on = true; sw.coreM.emissiveIntensity = 4; }
     toast('<b>Sequence reset</b><span>The relay order matters</span>');
@@ -144,69 +148,82 @@ function interactSwitch(sw) {
 function clearEntities() {
   for (const e of G.enemies) removeEnemyVisuals(e);
   for (const c of G.corpses) removeEnemyVisuals(c.e);
-  for (const s of G.summons) { scene.remove(s.s); if (s.shadow) scene.remove(s.shadow); if (s.glow) scene.remove(s.glow, s.ring); }
-  for (const f of G.fx) { if (f.legacy) scene.remove(f.s); else { f.alive = false; f.s.visible = false; f.glow.visible = false; } }
-  for (const s of G.shards) scene.remove(s.m);
-  for (const i of G.pickups) scene.remove(i.g, i.halo, i.ring);
-  for (const L of G.lines) scene.remove(L.l);
-  for (const t of G.telegraphs) scene.remove(t.mesh);
+  for (const s of G.summons) { scene.remove(s.s); if (s.m) s.m.dispose(); if (s.tex) s.tex.dispose(); if (s.shadow) scene.remove(s.shadow); if (s.glow) scene.remove(s.glow, s.ring); }
+  for (const f of G.fx) { if (f.legacy) { scene.remove(f.s); if (f.m) f.m.dispose(); } else { f.alive = false; f.s.visible = false; f.glow.visible = false; } }
+  for (const s of G.shards) { scene.remove(s.m, s.sh); if (s.m?.material) s.m.material.dispose(); }
+  for (const i of G.pickups) { scene.remove(i.g, i.halo, i.ring); if (i.g?.material) i.g.material.dispose(); }
+  for (const L of G.lines) { scene.remove(L.l); L.l.geometry?.dispose(); L.l.material?.dispose(); }
+  for (const t of G.telegraphs) { scene.remove(t.mesh); t.mesh?.material?.dispose(); }
+  for (const s of G.smears) { scene.remove(s.m); s.m?.material?.dispose(); }
   if (G.cache) scene.remove(G.cache.g);
   PPOOL.forEach(q => { q.alive = false; q.s.visible = false; q.glow.visible = false; q.onEnd = null; }); EPOOL.forEach(b => { b.alive = false; b.s.visible = false; });
   ringPool.forEach(r => { r.alive = false; r.m.visible = false; });
-  G.enemies = []; G.corpses = []; G.summons = []; G.fx = []; G.shards = []; G.pickups = []; G.lines = []; G.telegraphs = []; G.delayed = []; G.bosses = []; G.rival = null;
+  G.enemies = []; G.corpses = []; G.summons = []; G.fx = []; G.shards = []; G.pickups = []; G.lines = []; G.telegraphs = []; G.smears = []; G.delayed = []; G.bosses = []; G.rival = null;
   G.vortex = G.well = G.shield = null; G.cache = null;
   particles.clear();
 }
 let groupSeq = 1;
 function startSector(n) {
-  clearEntities(); G.floor = n; G.sector = SECTORS[n - 1]; G.flow = null; G.flowTile = -1; G.portalOpen = false; G.stage = 'wings';
-  buildWorld(n - 1, (G.runSeed * 131 + n * 7919) | 0);
+  const secIdx = (n - 1) % SECTORS.length;
+  clearEntities(); G.floor = n; G.sector = SECTORS[secIdx]; G.flow = null; G.flowTile = -1; G.portalOpen = false; G.stage = 'wings';
+  G.sectorHits = 0; G.bossHits = 0;
+  buildWorld(secIdx, (G.runSeed * 131 + n * 7919) | 0);
   const [sx, sz] = roomCenter(world.start); const p = G.p; p.x = sx; p.z = sz; p.vx = p.vz = 0;
   camState.x = sx; camState.z = sz;
   setReact(p, 'jump', 0.7); after(0.55, () => { AUDIO.sfx.land(); shockRing(p.x, p.z, 2.4, p.hero.color, 0.35); particles.emit(p.x, 0.2, p.z, p.hero.color, 20, { speed: 5, life: 0.4, up: 0.3 }); });
+  // Deterministic PRNG for Daily Challenge runs; Math.random otherwise
+  const srng = G.runMode === 'daily' ? mulberry((G.runSeed * 977 + n * 13337) | 0) : Math.random;
+  G.rng = srng;
+  const spick = a => a[Math.floor(srng() * a.length)];
+  const srr = (a, b) => a + srng() * (b - a);
   // CPU squads + glitch fauna in every wing room
-  const sec = G.sector, size = 3 + Math.floor(n / 2);
+  const sec = G.sector, baseSize = Math.min(3 + Math.floor(n / 2), 8);
+  const swarmMul = G.dailyMod?.id === 'SWARM_PROTOCOL' ? 1.35 : 1;
   for (const r of world.rooms) {
     if (r.zone !== 'north' && r.zone !== 'south') continue;
-    const gid = groupSeq++; const k = size + Math.floor(rand() * 2) + (r.w * r.h > 110 ? 1 : 0);
+    const gid = groupSeq++;
+    const k = Math.min(Math.round((baseSize + Math.floor(srng() * 2) + (r.w * r.h > 110 ? 1 : 0)) * swarmMul), 9);
     for (let i = 0; i < k; i++) {
       for (let t = 0; t < 20; t++) {
-        const tx = r.x + 1 + Math.floor(rand() * (r.w - 2)), ty = r.y + 1 + Math.floor(rand() * (r.h - 2));
+        const tx = r.x + 1 + Math.floor(srng() * (r.w - 2)), ty = r.y + 1 + Math.floor(srng() * (r.h - 2));
         if (isWall(tx, ty)) continue;
         const x = (tx + 0.5) * TILE, z = (ty + 0.5) * TILE;
-        if (rand() < 0.28) { const f = pick(sec.fauna); if (f === 'spam') for (let j = 0; j < 3; j++) spawnEnemy('spam', x + rr(-0.8, 0.8), z + rr(-0.8, 0.8), gid); else spawnEnemy(f, x, z, gid); }
-        else spawnEnemy(pick(sec.cpu), x, z, gid);
+        if (srng() < 0.28) { const f = spick(sec.fauna); if (f === 'spam') for (let j = 0; j < 3; j++) spawnEnemy('spam', x + srr(-0.8, 0.8), z + srr(-0.8, 0.8), gid); else spawnEnemy(f, x, z, gid); }
+        else spawnEnemy(spick(sec.cpu), x, z, gid);
         break;
       }
     }
   }
   // Four Locks rival guards the upper circuit
-  const rc = RIVALS.find(r => r.sector === n);
+  const rc = RIVALS.find(r => r.sector === secIdx + 1);
   if (rc) { const sw = world.switches.find(s => s.id === 'north') || world.switches[0]; if (sw) { const [rx, rz] = roomCenter(sw.room); spawnRival(rc, rx, rz).then(e => { if (e) e.group = 999; }); } }
   buildCache();
   G.totalOnFloor = G.enemies.length;
-  showSectorCard(n);
+  try { showSectorCard(n); } catch (e) { showSectorCard(secIdx + 1); }
   AUDIO.startMusic(false, MUSIC_KEYS[sec.id]);
   updateFlow();
+  if (typeof META !== 'undefined') META.onEvent('sector_enter', { floor: n, sectorId: sec.id, runMode: G.runMode });
 }
 function wingEnemiesLeft() { let n = 0; for (const e of G.enemies) if (e.alive && !e.boss) n++; return n + (G.rival && G.rival.alive ? 0 : 0); }
 function updateProgress() {
   const p = G.p;
   if (G.stage === 'wings' && wingEnemiesLeft() === 0 && !(G.rival && G.rival.alive)) {
-    G.stage = 'gate'; openGates(); G.flowDirty = true; AUDIO.sfx.gate(); shakeAdd(0.5);
+    G.stage = 'gate'; openGates(); G.flowDirty = true; AUDIO.sfx.gate(); HAPTICS.medium(); shakeAdd(0.5);
     showBanner('Vault unsealed', `${G.sector.bosses.length > 1 ? 'Two guardians wait' : 'The guardian waits'} beyond the gate`);
   }
   if (G.stage === 'gate' && zoneAt(p.x, p.z) === 'vault') {
-    G.stage = 'boss'; const [vx, vz] = roomCenter(world.vault), ids = G.sector.bosses;
+    G.stage = 'boss'; G.bossHits = 0; const [vx, vz] = roomCenter(world.vault), ids = G.sector.bosses;
     ids.forEach((id, i) => spawnBoss(id, vx + 3 + (ids.length > 1 ? (i ? 4 : -4) : 0) * 0.2, vz + (ids.length > 1 ? (i ? 5 : -5) : 0), i, ids.length));
     const first = G.bosses[0]; showBanner(ids.length > 1 ? `${G.bosses[0].name} & ${G.bosses[1].name}` : first.name, ids.length > 1 ? 'Dual guardians' : first.sub);
-    AUDIO.sfx.boss(); AUDIO.startMusic(true, MUSIC_KEYS[G.sector.id]); shakeAdd(0.8);
+    AUDIO.sfx.boss(); HAPTICS.heavy(); AUDIO.startMusic(true, MUSIC_KEYS[G.sector.id]); shakeAdd(0.8);
   }
   if (G.stage === 'boss' && G.bosses.every(b => !b.alive)) { G.stage = 'portal'; openPortal(); }
 }
 function openPortal() {
-  G.portalOpen = true; world.portal.active = true; world.portal.grp.visible = true; AUDIO.sfx.portal();
-  showBanner('Portal open', G.floor >= FLOORS ? 'The Override is broken' : 'Step through to descend');
+  G.portalOpen = true; world.portal.active = true; world.portal.grp.visible = true; AUDIO.sfx.portal(); HAPTICS.success();
+  const isFinal = G.runMode !== 'endless' && G.floor >= FLOORS;
+  showBanner('Portal open', isFinal ? 'The Override is broken' : 'Step through to descend');
+  if (typeof META !== 'undefined') META.onEvent('sector_clear', { floor: G.floor, sectorId: G.sector.id, sectorHits: G.sectorHits, runMode: G.runMode });
 }
 
 /* ---------- camera ---------- */
@@ -248,14 +265,14 @@ function updatePlayer(dt) {
   let mx = input.right - input.left, mz = input.down - input.up;
   if (IS_TOUCH) { mx = input.stickMove[0]; mz = input.stickMove[1]; }
   const ml = Math.hypot(mx, mz); if (ml > 1) { mx /= ml; mz /= ml; }
-  let spd = p.st.spd * p.mods.spd * (p.buffs.citation > 0 ? 1.2 : 1) * (s8.slow > 0 ? 0.6 : 1) * (s8.timeslow > 0 ? 0.6 : 1);
+  let spd = p.st.spd * p.mods.spd * (G.dailyMod?.id === 'OVERCLOCK' ? 1.2 : 1) * (p.buffs.citation > 0 ? 1.2 : 1) * (s8.slow > 0 ? 0.6 : 1) * (s8.timeslow > 0 ? 0.6 : 1);
   if (p.rooted > 0) { spd = 0; p.rooted -= dt; }
   if (stunned) spd = 0;
   p.dashCd = Math.max(0, p.dashCd - dt);
-  const dashCdBase = 1.1 / (h.dashMul || 1) * (h.cdMul || 1) * (h.dashCdMul || 1);
+  const dashCdBase = 1.1 / (h.dashMul || 1) * (h.cdMul || 1) * (h.dashCdMul || 1) * (G.dailyMod?.id === 'OVERCLOCK' ? 0.75 : 1);
   if (input.dash && p.dashCd <= 0 && p.rooted <= 0 && !stunned) {
     const dx = ml > 0.1 ? mx : p.aimX, dz = ml > 0.1 ? mz : p.aimZ, l = Math.hypot(dx, dz) || 1;
-    p.dashDir = [dx / l, dz / l]; p.dashT = 0.17 * (h.dashMul || 1); p.dashCd = dashCdBase; AUDIO.sfx.dash();
+    p.dashDir = [dx / l, dz / l]; p.dashT = 0.17 * (h.dashMul || 1); p.dashCd = dashCdBase; AUDIO.sfx.dash(); HAPTICS.light();
     setReact(p, 'dash', p.dashT + 0.08, { loop: true, fps: 18, flip: p.dashDir[0] < -0.1 ? -1 : 1 });
     p.sq = -0.16; p.sqV = 0; p.ghostT = 0; shockRing(p.x, p.z, 1.3, h.color, 0.22); flashLight(p.x, 1, p.z, h.color, 25, 0.18);
     particles.emit(p.x, 0.15, p.z, 0xa8b4d8, 8, { speed: 3, life: 0.35, size: 0.22, up: 0.2, dir: [-p.dashDir[0] * 4, -p.dashDir[1] * 4] });
@@ -286,7 +303,7 @@ function updatePlayer(dt) {
   const wantFire = IS_TOUCH ? (input.stickAimOn ? Math.hypot(...input.stickAim) > 0.25 : !!nearestEnemy(p.x, p.z, 14)) : (input.fire || input.autoFire);
   p.fireT -= dt;
   if (wantFire && p.fireT <= 0 && p.rooted <= 0 && p.dashT <= 0 && !stunned && !(s8.silence > 0)) {
-    let rate = p.kit.primary_shot.rate * p.mods.rate * (p.buffs.haste > 0 ? 1.5 : 1) * (p.buffs.citation > 0 ? 1.25 : 1) * (p.slowT > 0 ? 0.5 : 1) * (s8.timeslow > 0 ? 0.6 : 1);
+    let rate = p.kit.primary_shot.rate * p.mods.rate * (G.dailyMod?.id === 'OVERCLOCK' ? 1.2 : 1) * (p.buffs.haste > 0 ? 1.5 : 1) * (p.buffs.citation > 0 ? 1.25 : 1) * (p.slowT > 0 ? 0.5 : 1) * (s8.timeslow > 0 ? 0.6 : 1);
     if (h.movingRate && Math.hypot(p.vx, p.vz) > 1) rate *= h.movingRate;
     p.fireT = 1 / rate; playerShoot(p);
   }

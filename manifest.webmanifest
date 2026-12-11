@@ -8,9 +8,14 @@
   "display": "fullscreen",
   "display_override": ["fullscreen", "standalone"],
   "orientation": "any",
-  "background_color": "#04060b",
-  "theme_color": "#04060b",
-  "categories": ["games", "entertainment"],
+  "background_color": "#0b0806",
+  "theme_color": "#0b0806",
+  "categories": ["games", "action", "entertainment"],
+  "shortcuts": [
+    { "name": "Daily Challenge", "short_name": "Daily", "url": "/?mode=daily", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Endless Overdrive", "short_name": "Endless", "url": "/?mode=endless", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Campaign", "short_name": "Play", "url": "/?mode=campaign", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+  ],
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

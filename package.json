@@ -11,11 +11,26 @@
     "serve": "python3 -m http.server 8080",
     "test": "node qa/all.js",
     "test:play": "node qa/play.js desktop caret 2 && node qa/play.js mobile claude 1",
-    "shots": "node qa/shots.js desktop caret"
+    "test:playstore": "node qa/playstore.js",
+    "shots": "node qa/shots.js desktop caret",
+    "build:mobile": "node scripts/build-mobile.mjs",
+    "android:sync": "npm run build:mobile && npx cap sync android",
+    "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "android:aab": "npm run android:sync && cd android && ./gradlew bundleRelease"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "pixi.js": "8.6.6",
     "playwright": "1.56.0",
     "three": "0.170.0"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/haptics": "^7.0.5",
+    "@capacitor/share": "^7.0.4",
+    "@capacitor/splash-screen": "^7.0.5",
+    "@capacitor/status-bar": "^7.0.6"
   }
 }

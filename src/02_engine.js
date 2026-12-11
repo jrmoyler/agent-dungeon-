@@ -21,7 +21,7 @@ scene.fog = new THREE.Fog(0x04060b, 60, 110);
    unit, chosen so a floor tile (2 units, 40 texels) maps texel-for-pixel. */
 const PPU = 20, TEXELS_PER_TILE = 40;
 const CAM_PITCH = THREE.MathUtils.degToRad(55), CAM_DIST = 40;
-const VIEW = { scale: 2, lw: 2, lh: 2, offX: 0, offY: 0, zoom: 1, cropX: 0, cropY: 0, tx: 0, tz: 0 };
+const VIEW = { scale: 2, lw: 2, lh: 2, offX: 0, offY: 0, zoom: 1, baseZoom: 1, cropX: 0, cropY: 0, tx: 0, tz: 0 };
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.5, 140);
 camera.aspect = 1;
 const SPRITE_TILT = { value: Math.tan(CAM_PITCH) };
@@ -31,10 +31,13 @@ sceneRT.texture.minFilter = sceneRT.texture.magFilter = THREE.NearestFilter;
 const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.3, 0.9);
 const pixelBlit = new FullScreenQuad(new THREE.ShaderMaterial({
   uniforms: { tScene: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, uLow: { value: new THREE.Vector2(2, 2) }, uScale: { value: 2 }, uOff: { value: new THREE.Vector2() },
-    uLevels: { value: 18 }, uExposure: { value: 1.25 }, uEdge: { value: 0.0035 }, uHurt: { value: 0 } },
+    uLevels: { value: 18 }, uExposure: { value: 1.25 }, uEdge: { value: 0.0035 }, uHurt: { value: 0 },
+    uChroma: { value: 0 }, uFlash: { value: 0 }, uFever: { value: 0 }, uShock: { value: new THREE.Vector4(0.5, 0.5, 0, 0) }, uTime: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.0,1.0); }',
-  fragmentShader: `uniform sampler2D tScene; uniform sampler2D tDepth; uniform vec2 uLow; uniform float uScale; uniform vec2 uOff;
+  fragmentShader: `varying vec2 vUv;
+    uniform sampler2D tScene; uniform sampler2D tDepth; uniform vec2 uLow; uniform float uScale; uniform vec2 uOff;
     uniform float uLevels; uniform float uExposure; uniform float uEdge; uniform float uHurt;
+    uniform float uChroma; uniform float uFlash; uniform float uFever; uniform vec4 uShock; uniform float uTime;
     vec3 RRTAndODTFit(vec3 v){ vec3 a=v*(v+0.0245786)-0.000090537; vec3 b=v*(0.983729*v+0.4329510)+0.238081; return a/b; }
     vec3 aces(vec3 c){ const mat3 I=mat3(vec3(0.59719,0.07600,0.02840),vec3(0.35458,0.90834,0.13383),vec3(0.04823,0.01566,0.83777));
       const mat3 O=mat3(vec3(1.60475,-0.10208,-0.00327),vec3(-0.53108,1.10813,-0.07276),vec3(-0.07367,-0.00605,1.07602));
@@ -45,16 +48,52 @@ const pixelBlit = new FullScreenQuad(new THREE.ShaderMaterial({
     float D(vec2 c){ return texture2D(tDepth,(c+0.5)/uLow).r; }
     void main(){
       vec2 cell=floor(gl_FragCoord.xy/uScale+uOff);
-      vec3 c=texture2D(tScene,(cell+0.5)/uLow).rgb;
+      vec2 uv=(cell+0.5)/uLow;
+      vec2 sUv=uv;
+      float shockRing=0.0;
+      if(uShock.w>0.001){
+        vec2 diff=vUv-uShock.xy;
+        float asp=uLow.x/max(uLow.y,1.0);
+        float dist=length(vec2(diff.x*asp,diff.y));
+        float band=0.085;
+        float wave=smoothstep(uShock.z-band,uShock.z,dist)*(1.0-smoothstep(uShock.z,uShock.z+band,dist));
+        vec2 dir=dist>0.0001 ? normalize(diff) : vec2(0.0);
+        sUv=clamp(uv-dir*wave*uShock.w*0.032,vec2(0.001),vec2(0.999));
+        shockRing=wave*uShock.w;
+      }
+      vec3 c;
+      if(uChroma>0.001){
+        vec2 off=(vUv-0.5)*uChroma*0.019;
+        float rC=texture2D(tScene,clamp(sUv+off,vec2(0.001),vec2(0.999))).r;
+        float gC=texture2D(tScene,sUv).g;
+        float bC=texture2D(tScene,clamp(sUv-off,vec2(0.001),vec2(0.999))).b;
+        c=vec3(rC,gC,bC);
+      } else {
+        c=texture2D(tScene,sUv).rgb;
+      }
+      if(shockRing>0.001) c+=vec3(0.95,0.92,1.0)*shockRing*0.26;
       // depth outlines: a pixel sitting behind a nearer neighbour darkens, the near rim brightens
-      float d=D(cell), dU=D(cell+vec2(0,1)), dDn=D(cell-vec2(0,1)), dL=D(cell-vec2(1,0)), dR=D(cell+vec2(1,0));
+      vec2 oCell=uShock.w>0.001 ? floor(sUv*uLow) : cell;
+      float d=D(oCell), dU=D(oCell+vec2(0,1)), dDn=D(oCell-vec2(0,1)), dL=D(oCell-vec2(1,0)), dR=D(oCell+vec2(1,0));
       float behind=max(max(d-dU,d-dDn),max(d-dL,d-dR));
       float rim=dU-d;
       if(d<1.0 && behind>uEdge) c*=0.28;
       else if(rim>uEdge && d<1.0) c*=1.45;
       c=toSRGB(aces(c));
       c=mix(c,vec3(c.r*1.15+0.08,c.g*0.7,c.b*0.72),uHurt);
-      c=floor(c*uLevels+bayer4(cell))/uLevels;
+      if(uFever>0.001){
+        float lum=dot(c,vec3(0.299,0.587,0.114));
+        c=mix(vec3(lum),c,1.0+uFever*0.22);
+        vec2 ec=(vUv-0.5)*2.0;
+        float edge=smoothstep(0.52,1.18,length(ec));
+        float pulse=0.84+0.16*sin(uTime*7.0+vUv.y*8.0);
+        c+=vec3(1.0,0.78,0.24)*edge*uFever*0.22*pulse;
+      }
+      if(uFlash>0.001){
+        float fl=clamp(uFlash*0.82,0.0,0.82);
+        c=mix(c,vec3(1.0,0.96,0.84),fl)+vec3(0.22,0.19,0.12)*uFlash;
+      }
+      c=floor(clamp(c,0.0,1.0)*uLevels+bayer4(cell))/uLevels;
       gl_FragColor=vec4(c,1.0); }`,
   depthTest: false, depthWrite: false,
 }));
@@ -63,21 +102,24 @@ function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   const W = Math.round(w * DPR), H = Math.round(h * DPR);
-  // integer upscale that lands the short side near 330-400 low-res pixels
-  const scale = Math.max(1, Math.round(Math.min(W, H) / (w < h ? 300 : 360)));
+  const q = typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high';
+  const shortTarget = q === 'low' ? (w < h ? 190 : 230) : q === 'med' ? (w < h ? 240 : 290) : (w < h ? 300 : 360);
+  // integer upscale that lands the short side near target low-res pixels
+  const scale = Math.max(1, Math.round(Math.min(W, H) / shortTarget));
   VIEW.scale = scale; VIEW.lw = Math.ceil(W / scale); VIEW.lh = Math.ceil(H / scale);
   VIEW.cropX = (VIEW.lw * scale - W) / 2 / scale; VIEW.cropY = (VIEW.lh * scale - H) / 2 / scale;
   sceneRT.setSize(VIEW.lw, VIEW.lh);
   bloom.setSize(VIEW.lw, VIEW.lh);
   const u = pixelBlit.material.uniforms; u.uLow.value.set(VIEW.lw, VIEW.lh); u.uScale.value = scale;
   camera.aspect = VIEW.lw / VIEW.lh;
-  applyZoom(VIEW.zoom);
+  applyZoom(VIEW.baseZoom || 1);
   PIX.weather?.resize();
 }
-function applyZoom(z) {
+function _setCameraZoom(z) {
   VIEW.zoom = z; const hw = VIEW.lw / 2 / (PPU * z), hh = VIEW.lh / 2 / (PPU * z);
   camera.left = -hw; camera.right = hw; camera.top = hh; camera.bottom = -hh; camera.updateProjectionMatrix();
 }
+function applyZoom(z) { VIEW.baseZoom = z; _setCameraZoom(z); }
 window.addEventListener('resize', resize);
 /* Fixed-angle camera. The look-at point is snapped to whole low-res pixels on screen and the
    leftover fraction is fed to the blit as a sub-pixel shift, so scrolling is smooth but the
@@ -103,10 +145,159 @@ function ndcToCss(nx, ny) {
   const X = ((nx + 1) / 2 * VIEW.lw - VIEW.offX) * VIEW.scale, Yb = ((ny + 1) / 2 * VIEW.lh - VIEW.offY) * VIEW.scale;
   return [X / k, (canvas.height - Yb) / k];
 }
+
+/* ---------- AAA VFX Controller (post-FX, shockwaves, pooled 3D rings & scorch decals) ---------- */
+const VFX = (() => {
+  const MAX_RINGS = 24, MAX_SCORCH = 24;
+  const _v = new THREE.Vector3();
+  const _planeGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+  let _chroma = 0, _flash = 0, _fever = 0, _zoomPunch = 0, _punched = false, _t = 0;
+  const _shock = { x: 0.5, y: 0.5, r: 0, str: 0, maxStr: 0 };
+  const _rings = [], _scorches = [];
+  let _ringCursor = 0, _scorchCursor = 0;
+
+  function _reduced() { return typeof SETTINGS !== 'undefined' && !!SETTINGS.get().reducedMotion; }
+  function _gfx() { return typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high'; }
+
+  function chroma(amount = 0.35) {
+    if (_reduced()) return;
+    const mul = _gfx() === 'low' ? 0.5 : 1;
+    _chroma = Math.min(1, Math.max(_chroma, amount * mul));
+  }
+  function flash(amount = 0.3) {
+    if (_reduced()) return;
+    _flash = Math.min(1, Math.max(_flash, amount));
+  }
+  function shock(worldX, worldZ, strength = 0.85) {
+    if (_reduced() || _gfx() === 'low') return;
+    _v.set(worldX, 0.8, worldZ).project(camera);
+    const u = ((_v.x + 1) * 0.5 * VIEW.lw - VIEW.offX) * VIEW.scale / Math.max(1, canvas.width);
+    const w = ((_v.y + 1) * 0.5 * VIEW.lh - VIEW.offY) * VIEW.scale / Math.max(1, canvas.height);
+    _shock.x = Math.max(0.05, Math.min(0.95, u));
+    _shock.y = Math.max(0.05, Math.min(0.95, w));
+    _shock.r = 0.02;
+    _shock.maxStr = _shock.str = Math.min(1.25, strength);
+  }
+  function zoomPunch(amount = 0.06) {
+    if (_reduced()) return;
+    _zoomPunch = Math.min(0.14, Math.max(_zoomPunch, amount));
+  }
+  function ring(x, z, maxR = 4, color = 0xffffff, dur = 0.45, y = 0.09) {
+    let g = _rings.find(o => !o.alive);
+    if (!g) {
+      if (_rings.length < MAX_RINGS) {
+        const mat = new THREE.ShaderMaterial({
+          uniforms: { c: { value: new THREE.Color() }, k: { value: 0 } },
+          transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+          vertexShader: 'varying vec2 vP; void main(){ vP=position.xz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+          fragmentShader: `varying vec2 vP; uniform vec3 c; uniform float k;
+            void main(){ float r=length(vP); if(r>1.0) discard; float ik=1.0-k; float R=1.0-ik*ik*ik;
+              float front=smoothstep(0.09*(1.0-k*0.4),0.0,abs(r-R));
+              float inner=smoothstep(0.05,0.0,abs(r-R*0.72))*0.55;
+              float wake=step(r,R)*smoothstep(R-0.38,R,r)*0.32;
+              float a=(front*1.65+inner+wake)*(1.0-k); if(a<0.02) discard;
+              vec3 col=mix(c,vec3(1.0,0.98,0.9),front*0.55*(1.0-k));
+              gl_FragColor=vec4(col*a,1.0); }`
+        });
+        const m = new THREE.Mesh(_planeGeo, mat); m.renderOrder = 3; scene.add(m);
+        g = { m, alive: false }; _rings.push(g);
+      } else {
+        g = _rings[_ringCursor]; _ringCursor = (_ringCursor + 1) % MAX_RINGS;
+      }
+    }
+    g.alive = true; g.x = x; g.z = z; g.r = maxR; g.t = 0; g.dur = Math.max(0.08, dur); g.y = y;
+    g.m.visible = true; g.m.material.uniforms.c.value.set(color); g.m.material.uniforms.k.value = 0;
+    g.m.position.set(x, y, z); g.m.scale.setScalar(maxR);
+  }
+  function scorch(x, z, r = 1.6, color = 0xff7a2a) {
+    if (_gfx() === 'low') return;
+    let d = _scorches.find(o => !o.alive);
+    if (!d) {
+      if (_scorches.length < MAX_SCORCH) {
+        const mat = new THREE.ShaderMaterial({
+          uniforms: { c: { value: new THREE.Color() }, age: { value: 0 }, seed: { value: 0 } },
+          transparent: true, depthWrite: false,
+          vertexShader: 'varying vec2 vP; void main(){ vP=position.xz; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+          fragmentShader: `varying vec2 vP; uniform vec3 c; uniform float age; uniform float seed;
+            void main(){ float r=length(vP); float a=atan(vP.y,vP.x);
+              float jag=0.82+0.18*sin(a*5.0+seed)+0.1*cos(a*9.0-seed*2.0);
+              float mask=smoothstep(jag,jag*0.35,r); if(mask<0.02) discard;
+              float crack=smoothstep(0.86,0.98,abs(sin(a*6.0+r*6.0+seed)))*smoothstep(jag*0.9,0.1,r);
+              float heat=max(0.0,1.0-age/1.6);
+              float fade=1.0-smoothstep(3.2,5.0,age);
+              vec3 dark=vec3(0.05,0.03,0.03);
+              vec3 glow=mix(c,vec3(1.0,0.92,0.7),heat*0.5)*crack*heat*1.8;
+              gl_FragColor=vec4(dark+glow, mask*0.72*fade); }`
+        });
+        const m = new THREE.Mesh(_planeGeo, mat); m.renderOrder = 1; scene.add(m);
+        d = { m, alive: false }; _scorches.push(d);
+      } else {
+        d = _scorches[_scorchCursor]; _scorchCursor = (_scorchCursor + 1) % MAX_SCORCH;
+      }
+    }
+    d.alive = true; d.age = 0;
+    d.m.visible = true; d.m.position.set(x, 0.035, z); d.m.scale.setScalar(r);
+    d.m.rotation.y = Math.random() * 6.283;
+    d.m.material.uniforms.c.value.set(color); d.m.material.uniforms.age.value = 0; d.m.material.uniforms.seed.value = Math.random() * 12;
+  }
+  function update(dt) {
+    _t += dt;
+    const red = _reduced(), low = _gfx() === 'low';
+    const paused = typeof G !== 'undefined' && (G.mode === 'paused' || G.mode === 'levelup');
+    _chroma *= Math.exp(-dt * 9.5); if (_chroma < 0.002) _chroma = 0;
+    _flash *= Math.exp(-dt * 12.0); if (_flash < 0.002) _flash = 0;
+    if (_shock.str > 0) {
+      _shock.r += dt * 1.45;
+      _shock.str = _shock.maxStr * Math.max(0, 1 - _shock.r / 0.85);
+      if (_shock.r >= 0.85) { _shock.str = 0; _shock.r = 0; }
+    }
+    const combo = typeof G !== 'undefined' && G.mode === 'play' ? (G.combo || 0) : 0;
+    const targetFever = (!red && !low && combo >= 10) ? Math.min(1, (combo - 8) / 42) : 0;
+    _fever += (targetFever - _fever) * (1 - Math.exp(-dt * 5));
+    if (_fever < 0.002 && targetFever === 0) _fever = 0;
+
+    if (_zoomPunch > 0 || _punched) {
+      _zoomPunch *= Math.exp(-dt * 11);
+      if (_zoomPunch < 0.0005) { _zoomPunch = 0; _punched = false; _setCameraZoom(VIEW.baseZoom || 1); }
+      else { _punched = true; _setCameraZoom((VIEW.baseZoom || 1) * (1 + _zoomPunch)); }
+    }
+
+    const u = pixelBlit.material.uniforms;
+    u.uChroma.value = red ? 0 : _chroma;
+    u.uFlash.value = red ? 0 : _flash;
+    u.uFever.value = _fever;
+    u.uShock.value.set(_shock.x, _shock.y, _shock.r, red ? 0 : _shock.str);
+    u.uTime.value = _t;
+
+    if (!paused) {
+      for (const g of _rings) {
+        if (!g.alive) continue;
+        g.t += dt; const k = Math.min(1, g.t / g.dur);
+        g.m.material.uniforms.k.value = k;
+        if (k >= 1) { g.alive = false; g.m.visible = false; }
+      }
+      for (const d of _scorches) {
+        if (!d.alive) continue;
+        d.age += dt; d.m.material.uniforms.age.value = d.age;
+        if (d.age >= 5.0) { d.alive = false; d.m.visible = false; }
+      }
+    }
+  }
+  function clear() {
+    _chroma = _flash = _fever = _zoomPunch = 0; _shock.str = _shock.r = 0;
+    if (_punched) { _punched = false; _setCameraZoom(VIEW.baseZoom || 1); }
+    for (const g of _rings) { g.alive = false; g.m.visible = false; }
+    for (const d of _scorches) { d.alive = false; d.m.visible = false; }
+  }
+  return { chroma, flash, shock, zoomPunch, ring, scorch, update, clear };
+})();
+
 function renderFrame(dt) {
+  VFX.update(dt);
   particles.mat.uniforms.scale.value = PPU * VIEW.zoom;
   renderer.setRenderTarget(sceneRT); renderer.clear(); renderer.render(scene, camera);
-  bloom.render(renderer, null, sceneRT, dt, false);
+  const q = typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high';
+  if (q !== 'low') bloom.render(renderer, null, sceneRT, dt, false);
   renderer.setRenderTarget(null); pixelBlit.render(renderer);
 }
 
@@ -559,23 +750,35 @@ function frameUV(tex, cols, rows, idx, out) {
 }
 /* thumbnail/agent frame as a data URL for DOM use */
 const thumbCache = {};
+let _thumbCvs = null, _thumbCtx = null;
 function agentThumbURL(id) {
   if (thumbCache[id]) return thumbCache[id];
   const i = BATCH.thumbs.indexOf(id), C = BATCH.layout.cell, img = SHEETS.thumbs.img;
-  const c = document.createElement('canvas'); c.width = c.height = C;
-  c.getContext('2d').drawImage(img, (i % 7) * C, Math.floor(i / 7) * C, C, C, 0, 0, C, C);
-  return (thumbCache[id] = c.toDataURL());
+  if (!_thumbCvs || _thumbCvs.width !== C) {
+    _thumbCvs = document.createElement('canvas'); _thumbCvs.width = _thumbCvs.height = C;
+    _thumbCtx = _thumbCvs.getContext('2d', { willReadFrequently: true });
+  } else {
+    _thumbCtx.clearRect(0, 0, C, C);
+  }
+  _thumbCtx.drawImage(img, (i % 7) * C, Math.floor(i / 7) * C, C, C, 0, 0, C, C);
+  return (thumbCache[id] = _thumbCvs.toDataURL());
 }
 const fxIconCache = {};
+let _fxCvs = null, _fxCtx = null;
 function moveIconURL(id, move) {
   const k = id + move; if (fxIconCache[k]) return fxIconCache[k];
   const T = AGENT_TEX[id]; if (!T) return '';
   const r = BATCH.layout.moves.indexOf(move), F = BATCH.layout.fxCell;
-  const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.imageSmoothingEnabled = false;
+  if (!_fxCvs) {
+    _fxCvs = document.createElement('canvas'); _fxCvs.width = _fxCvs.height = 64;
+    _fxCtx = _fxCvs.getContext('2d', { willReadFrequently: true }); _fxCtx.imageSmoothingEnabled = false;
+  } else {
+    _fxCtx.clearRect(0, 0, 64, 64);
+  }
   const col = move === 'area_pulse' || move === 'sweeping_arc' ? 3 : move === 'piercing_beam' ? 1 : 2; // pick the most readable frame
   const src = move === 'area_pulse' ? 12 + 2 : col; // pulse uses its impact ring
-  g.drawImage(T.fxImg, src * F + F * 0.1, r * F + F * 0.1, F * 0.8, F * 0.8, 0, 0, 64, 64);
-  return (fxIconCache[k] = c.toDataURL());
+  _fxCtx.drawImage(T.fxImg, src * F + F * 0.1, r * F + F * 0.1, F * 0.8, F * 0.8, 0, 0, 64, 64);
+  return (fxIconCache[k] = _fxCvs.toDataURL());
 }
 
 /* ---------- GPU particles ---------- */
@@ -601,6 +804,13 @@ const particles = (() => {
   const P = []; for (let i = 0; i < PMAX; i++) P.push({ life: 0, max: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, s: 0.2, r: 1, g: 1, b: 1, drag: 2, grav: 0 });
   let cursor = 0; const c = new THREE.Color();
   function emit(x, y, z, color, n, o = {}) {
+    const q = typeof SETTINGS !== 'undefined' ? SETTINGS.get().graphics : 'high';
+    const qm = q === 'low' ? 0.35 : q === 'med' ? 0.7 : 1;
+    if (qm < 1) {
+      const scaled = n * qm;
+      n = Math.floor(scaled) + (Math.random() < (scaled % 1) ? 1 : 0);
+      if (n <= 0) return;
+    }
     c.set(color);
     for (let k = 0; k < n; k++) {
       const p = P[cursor]; cursor = (cursor + 1) % PMAX;
@@ -628,24 +838,83 @@ const particles = (() => {
     }
     geo.attributes.position.needsUpdate = geo.attributes.color.needsUpdate = geo.attributes.size.needsUpdate = geo.attributes.alpha.needsUpdate = true;
   }
-  function clear() { for (const p of P) p.life = 0; }
+  function clear() { for (const p of P) p.life = 0; VFX.clear(); }
   return { emit, update, mat, clear };
+})();
+
+/* ---------- tactile haptics (Capacitor Haptics + navigator.vibrate fallback) ---------- */
+const HAPTICS = (() => {
+  let lastT = 0;
+  function enabled(minGap = 45) {
+    const s = typeof SETTINGS !== 'undefined' ? SETTINGS.get() : null;
+    if (s && (!s.haptics || s.reducedMotion)) return false;
+    const now = performance.now();
+    if (now - lastT < minGap) return false;
+    lastT = now;
+    return true;
+  }
+  function cap() { return window.Capacitor?.Plugins?.Haptics || null; }
+  function impact(style, fallbackMs, minGap = 45) {
+    if (!enabled(minGap)) return;
+    const h = cap();
+    if (h?.impact) { try { h.impact({ style }).catch?.(() => { }); return; } catch (e) { } }
+    try { navigator.vibrate?.(fallbackMs); } catch (e) { }
+  }
+  function notify(type, fallbackPattern, minGap = 80) {
+    if (!enabled(minGap)) return;
+    const h = cap();
+    if (h?.notification) { try { h.notification({ type }).catch?.(() => { }); return; } catch (e) { } }
+    try { navigator.vibrate?.(fallbackPattern); } catch (e) { }
+  }
+  return {
+    light: () => impact('LIGHT', 8, 35),
+    medium: () => impact('MEDIUM', 18, 55),
+    heavy: () => impact('HEAVY', 32, 70),
+    success: () => notify('SUCCESS', [14, 40, 22], 80),
+    error: () => notify('ERROR', [26, 40, 26], 80),
+  };
 })();
 
 /* ---------- procedural audio ---------- */
 const AUDIO = (() => {
   let ctx = null, master = null, sfxBus = null, musicBus = null, muted = false, noiseBuf = null, musicTimer = null;
+  const vol = { master: 0.85, sfx: 0.8, music: 0.5 };
+  if (typeof SETTINGS !== 'undefined') {
+    const s = SETTINGS.get();
+    vol.master = s.masterVol ?? 0.85;
+    vol.sfx = s.sfxVol ?? 0.8;
+    vol.music = s.musicVol ?? 0.5;
+  }
   try { muted = localStorage.getItem('ad_muted') === '1'; } catch (e) { }
+  function applyGains() {
+    if (!ctx) return;
+    if (master) master.gain.value = muted ? 0 : vol.master;
+    if (sfxBus) sfxBus.gain.value = vol.sfx * 0.68;
+    if (musicBus) musicBus.gain.value = vol.music * 0.44;
+  }
   function init() {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     ctx = new AC();
-    master = ctx.createGain(); master.gain.value = muted ? 0 : 0.8; master.connect(ctx.destination);
+    master = ctx.createGain(); master.connect(ctx.destination);
     const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.connect(master);
-    sfxBus = ctx.createGain(); sfxBus.gain.value = 0.55; sfxBus.connect(comp);
-    musicBus = ctx.createGain(); musicBus.gain.value = 0.22; musicBus.connect(comp);
+    sfxBus = ctx.createGain(); sfxBus.connect(comp);
+    musicBus = ctx.createGain(); musicBus.connect(comp);
+    applyGains();
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  function setVolumes(opts = {}) {
+    if (typeof opts.master === 'number') vol.master = clamp(opts.master, 0, 1);
+    if (typeof opts.sfx === 'number') vol.sfx = clamp(opts.sfx, 0, 1);
+    if (typeof opts.music === 'number') vol.music = clamp(opts.music, 0, 1);
+    applyGains();
+  }
+  function suspend() {
+    if (ctx && ctx.state === 'running') { try { ctx.suspend(); } catch (e) { } }
+  }
+  function resume() {
+    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { } }
   }
   const last = {};
   function throttle(k, ms) { const t = performance.now(); if (last[k] && t - last[k] < ms) return true; last[k] = t; return false; }
@@ -693,6 +962,26 @@ const AUDIO = (() => {
     trap() { if (throttle('trap', 200)) return; noise(0.3, 0.25, 1500, 300, 1.2); },
     status() { if (throttle('status', 150)) return; tone('triangle', 900, 1400, 0.1, 0.05); },
     land() { noise(0.2, 0.35, 200, 60, 0.8, 0, 'lowpass'); tone('sine', 90, 40, 0.2, 0.2); },
+    combo(n = 10) {
+      if (throttle('combo', 160)) return;
+      const tier = n >= 50 ? 2 : n >= 25 ? 1 : 0;
+      const base = [440, 523.25, 659.25][tier];
+      const notes = tier === 2 ? [0, 4, 7, 12, 16] : tier === 1 ? [0, 4, 7, 12] : [0, 4, 7];
+      notes.forEach((s, i) => tone('triangle', base * 2 ** (s / 12), base * 2 ** (s / 12) * 1.01, 0.16, 0.09, i * 0.045));
+    },
+    achieve() {
+      [0, 4, 7, 11, 12].forEach((s, i) => tone('sine', 587.33 * 2 ** (s / 12), 587.33 * 2 ** (s / 12), 0.24, 0.085, i * 0.06));
+      tone('triangle', 293.66, 587.33, 0.35, 0.06, 0.04);
+    },
+    victory() {
+      [0, 4, 7, 11, 12, 16, 19].forEach((s, i) => tone('triangle', 392 * 2 ** (s / 12), 392 * 2 ** (s / 12) * 1.005, 0.38, 0.09, i * 0.075));
+      tone('sine', 196, 196, 0.9, 0.12, 0.05);
+    },
+    lowHp() {
+      if (throttle('lowHp', 950)) return;
+      tone('sine', 110, 75, 0.12, 0.14, 0);
+      tone('sine', 95, 65, 0.14, 0.11, 0.16);
+    },
   };
   /* generative score: biome-keyed arpeggio over a filtered drone */
   const MODES = { minor: [0, 3, 5, 7, 10, 12, 15, 17], dorian: [0, 2, 3, 7, 9, 12, 14, 15], phrygian: [0, 1, 5, 7, 8, 12, 13, 17], lydian: [0, 4, 6, 7, 11, 12, 16, 18] };
@@ -728,7 +1017,7 @@ const AUDIO = (() => {
     musicTimer = { iv: setInterval(tick, step * 1000), nodes: [drone, drone2, lfo], gain: dg };
   }
   function stopMusic() { if (musicTimer) { clearInterval(musicTimer.iv); musicTimer.nodes.forEach(o => { try { o.stop(); } catch (e) { } }); musicTimer = null; } }
-  function toggleMute() { muted = !muted; try { localStorage.setItem('ad_muted', muted ? '1' : '0'); } catch (e) { } if (master) master.gain.value = muted ? 0 : 0.8; return muted; }
-  return { init, sfx, startMusic, stopMusic, toggleMute, get muted() { return muted; } };
+  function toggleMute() { muted = !muted; try { localStorage.setItem('ad_muted', muted ? '1' : '0'); } catch (e) { } if (master) master.gain.value = muted ? 0 : vol.master; return muted; }
+  return { init, sfx, startMusic, stopMusic, toggleMute, setVolumes, suspend, resume, get muted() { return muted; } };
 })();
 const MUSIC_KEYS = { core_facility: { root: 55, mode: 'minor' }, shadow_realm: { root: 49, mode: 'phrygian' }, voltage_foundry: { root: 58.27, mode: 'dorian' }, inferno_depths: { root: 51.91, mode: 'phrygian' }, glacial_vault: { root: 61.74, mode: 'lydian' }, toxic_hive: { root: 46.25, mode: 'dorian' }, astral_rift: { root: 41.2, mode: 'lydian' }, chrono_spire: { root: 65.41, mode: 'minor' } };
