@@ -39,16 +39,22 @@ for (let i = 0; i < 56; i++) { const d = document.createElement('div'); d.classN
 let dmgIdx = 0;
 function floatText(x, z, text, cls = '', y = 2.2) {
   const d = dmgPool[dmgIdx]; dmgIdx = (dmgIdx + 1) % dmgPool.length;
-  d.t = 0.85; d.x = x + rr(-0.3, 0.3); d.z = z; d.y = y; d.vx = rr(-1.4, 1.4); d.vy = 4.2; d.el.textContent = text; d.el.className = 'dn show ' + cls;
+  const isCrit = cls === 'crit';
+  d.t = isCrit ? 1.0 : 0.85; d.maxT = d.t; d.isCrit = isCrit;
+  d.x = x + rr(-0.3, 0.3); d.z = z; d.y = y; d.vx = rr(-1.4, 1.4); d.vy = isCrit ? 5.2 : 4.2;
+  d.el.textContent = text; d.el.className = 'dn show ' + cls;
+  d.el.style.color = isCrit ? '#ffe46b' : '';
+  d.el.style.textShadow = isCrit ? '0 0 8px rgba(255,210,60,0.9), 0 2px 0 #1a0d00' : '';
 }
 function updateFloatText(dt) {
   for (const d of dmgPool) {
     if (d.t <= 0) continue; d.t -= dt; d.vy -= dt * 9; d.y += d.vy * dt; d.x += d.vx * dt;
     tmpV.set(d.x, d.y, d.z).project(camera);
-    const [sx, sy] = ndcToCss(tmpV.x, tmpV.y), age = 0.85 - d.t;
-    d.el.style.transform = `translate(${sx | 0}px,${sy | 0}px) translate(-50%,-50%) scale(${age < 0.08 ? 1.6 - age * 6 : 1})`;
+    const [sx, sy] = ndcToCss(tmpV.x, tmpV.y), age = (d.maxT || 0.85) - d.t;
+    const sc = d.isCrit ? (age < 0.1 ? 2.15 - age * 8.5 : 1.3) : (age < 0.08 ? 1.6 - age * 6 : 1);
+    d.el.style.transform = `translate(${sx | 0}px,${sy | 0}px) translate(-50%,-50%) scale(${sc.toFixed(2)})`;
     d.el.style.opacity = Math.min(1, d.t * 3);
-    if (d.t <= 0) d.el.className = 'dn';
+    if (d.t <= 0) { d.el.className = 'dn'; d.el.style.color = ''; d.el.style.textShadow = ''; }
   }
 }
 
@@ -139,6 +145,9 @@ function dropGhost(p) {
   const g = p.ghosts[p.ghostI = ((p.ghostI || 0) + 1) % p.ghosts.length], L = BATCH.layout;
   frameUV(g.tex, L.cols, g.rows, p.sprite.frame); g.t = 0.26; g.spr.visible = true;
   g.spr.position.copy(p.sprite.spr.position); g.spr.scale.copy(p.sprite.spr.scale);
+  const dx = p.dashDir ? -p.dashDir[0] * 3.5 : 0, dz = p.dashDir ? -p.dashDir[1] * 3.5 : 0;
+  particles.emit(p.x, 0.9, p.z, p.hero.color, 4, { speed: 2.2, life: 0.24, size: 0.22, grav: 0, lift: 0.4, dir: [dx, dz] });
+  particles.emit(p.x, 0.95, p.z, 0xffffff, 2, { speed: 1.4, life: 0.14, size: 0.15, grav: 0, lift: 0.2, dir: [dx * 0.7, dz * 0.7] });
 }
 function updateGhosts(p, dt) { for (const g of p.ghosts) { if (g.t <= 0) continue; g.t -= dt; g.mat.opacity = Math.max(0, g.t / 0.26) * 0.7; if (g.t <= 0) g.spr.visible = false; } }
 /* aim reticle on the floor + a chevron at the agent's feet */
@@ -265,6 +274,10 @@ function shockRing(x, z, r, color, dur = 0.45, y = 0.08) {
     const m = new THREE.Mesh(ringGeo, mat); m.renderOrder = 3; scene.add(m); g = { m }; ringPool.push(g);
   }
   Object.assign(g, { alive: true, x, z, r, t: 0, dur, y }); g.m.visible = true; g.m.material.uniforms.c.value.set(color);
+  // Powder Keg detonations in 03_world.js fire shockRing(x, z, 3.6, col, 0.45)
+  if (r === 3.6 && dur === 0.45 && typeof VFX !== 'undefined') {
+    VFX.shock(x, z, 0.78); VFX.chroma(0.48); VFX.flash(0.2); VFX.zoomPunch(0.05); VFX.scorch(x, z, 2.5, color);
+  }
 }
 function updateRings(dt) { for (const g of ringPool) { if (!g.alive) continue; g.t += dt; const k = Math.min(1, g.t / g.dur); g.m.position.set(g.x, g.y, g.z); g.m.scale.setScalar(g.r); g.m.material.uniforms.k.value = k; if (k >= 1) { g.alive = false; g.m.visible = false; } } }
 const lineMats = {};
@@ -513,9 +526,13 @@ function useMove(p, k) {
         const ax = Math.cos(a0), az = Math.sin(a0);
         spawnAtlasFx(h.id, 'sweeping_arc', 'projectile', p.x + ax * R * 0.55, p.z + az * R * 0.55, { size: R * 1.1, dur: 0.22, rot: screenAngleFix(p.x, p.z, ax, az) });
         slashArc(p.x, p.z, a0, half, R * 1.05, h.color, 0.2); flashLight(p.x + ax * R * 0.6, 1.1, p.z + az * R * 0.6, h.color, 30, 0.14);
+        VFX.ring(p.x + ax * R * 0.35, p.z + az * R * 0.35, R * 0.85, h.color, 0.28); VFX.chroma(0.18);
         p.vx += ax * 5; p.vz += az * 5; p.sq = -0.1; shakeAdd(0, ax * 0.12, az * 0.12);
         for (const pr of propsNear(p.x, p.z, R)) { let da = Math.atan2(pr.z - p.z, pr.x - p.x) - a0; while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI; if (Math.abs(da) < half + 0.3) damageProp(pr, heroDamage(p, MOVE_BASE[k].dmg)[0]); }
-        for (let i = 0; i < 14; i++) { const a = a0 - half + (i / 13) * half * 2; particles.emit(p.x + Math.cos(a) * R * 0.85, 1.0, p.z + Math.sin(a) * R * 0.85, h.color, 2, { speed: 2, life: 0.3, size: 0.3, grav: 0, dir: [Math.cos(a + 1.57) * 3, Math.sin(a + 1.57) * 3] }); }
+        for (let i = 0; i < 16; i++) {
+          const a = a0 - half + (i / 15) * half * 2;
+          particles.emit(p.x + Math.cos(a) * R * 0.85, 1.0, p.z + Math.sin(a) * R * 0.85, i % 3 === 0 ? 0xffffff : h.color, 2, { speed: 2.5, life: 0.28, size: 0.28, grav: 0, dir: [Math.cos(a) * 6 + Math.cos(a + 1.57) * 3, Math.sin(a) * 6 + Math.sin(a + 1.57) * 3] });
+        }
         let healed = 0;
         for (const e of G.enemies) {
           if (!e.alive || e.hidden) continue; const dx = e.x - p.x, dz = e.z - p.z, d = Math.hypot(dx, dz);
@@ -540,6 +557,7 @@ function useMove(p, k) {
         for (let i = 0; i < steps; i++) { const t = (i + 0.5) / steps; spawnAtlasFx(h.id, 'piercing_beam', 'projectile', p.x + dx * len * t, p.z + dz * len * t, { size: len / steps * 1.1, dur: 0.3, rot: screenAngleFix(p.x, p.z, dx, dz), loop: true, y: 1.1 }); }
         beamRibbon(p.x + dx * 0.5, p.z + dz * 0.5, a, len - 0.5, 0.9, h.color, 0.34);
         flashLight(p.x + dx * len * 0.5, 1.2, p.z + dz * len * 0.5, h.color, 50, 0.3, Math.max(10, len * 0.7));
+        VFX.chroma(0.28); VFX.ring(p.x + dx * len, p.z + dz * len, 2.4, h.color, 0.35); VFX.scorch(p.x + dx * len, p.z + dz * len, 1.4, h.color);
         p.vx -= dx * 6; p.vz -= dz * 6; shakeAdd(0.3, -dx * 0.22, -dz * 0.22);
         const endPr = propAtPoint(p.x + dx * (len + 0.3), p.z + dz * (len + 0.3)); if (endPr) damageProp(endPr, heroDamage(p, MOVE_BASE[k].dmg * pow)[0]);
         spawnAtlasFx(h.id, 'piercing_beam', 'muzzle', mx, mz, { y: my, size: 2.2, dur: 0.2 });
@@ -559,7 +577,12 @@ function useMove(p, k) {
         const R = MOVE_BASE[k].range * Math.sqrt(rng);
         spawnAtlasFx(h.id, 'area_pulse', 'impact', p.x, p.z, { size: R * 2.1, dur: 0.34, y: 0.4, glow: h.color });
         shockRing(p.x, p.z, R, h.color, 0.4); shockRing(p.x, p.z, R * 0.6, 0xffffff, 0.3);
+        VFX.ring(p.x, p.z, R * 1.15, h.color, 0.46); VFX.shock(p.x, p.z, 0.62); VFX.chroma(0.34); VFX.zoomPunch(0.04);
         particles.emit(p.x, 0.5, p.z, h.color, 40, { speed: R * 3, life: 0.45, size: 0.35, up: 0.2 });
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * 6.283;
+          particles.emit(p.x + Math.cos(a) * 0.8, 0.6, p.z + Math.sin(a) * 0.8, i % 2 ? 0xffffff : h.color, 1, { speed: 2, life: 0.32, size: 0.26, grav: 0, dir: [Math.cos(a) * R * 2.6, Math.sin(a) * R * 2.6] });
+        }
         for (const e of G.enemies) { if (!e.alive || e.hidden) continue; const dx = e.x - p.x, dz = e.z - p.z, d = Math.hypot(dx, dz); if (d < R + e.r) { const [dd, crit] = heroDamage(p, MOVE_BASE[k].dmg * pow, e); damageEnemy(e, dd, crit, dx, dz, { knock: 10 }); onHitStatus(e, h.hitStatus, 1, e.x, e.z, dd); } }
         clearEnemyBullets(p.x, p.z, R);
         flashLight(p.x, 1.4, p.z, h.color, 70, 0.3, R * 2.2); p.sq = 0.18;
@@ -575,20 +598,25 @@ function useMove(p, k) {
       after(0.15, () => {
         const mine = G.summons.filter(s => s.kind === 'turret' && s.mine); while (mine.length >= 2) mine.shift().life = 0;
         spawnTurret(x, z, MOVE_BASE[k].life * (h.summonMul || 1), true);
-        shockRing(x, z, 2.2, h.color, 0.4); particles.emit(x, 1, z, h.color, 24, { speed: 5, life: 0.5 });
+        shockRing(x, z, 2.2, h.color, 0.4); VFX.ring(x, z, 2.6, h.color, 0.38); particles.emit(x, 1, z, h.color, 24, { speed: 5, life: 0.5 });
       });
       break;
     }
     case 'ultimate': {
       HAPTICS.heavy();
+      // AAA Ultimate Detonation Spectacle
+      VFX.shock(p.x, p.z, 1.0); VFX.chroma(0.75); VFX.flash(0.38); VFX.zoomPunch(0.08);
+      VFX.ring(p.x, p.z, 7.5, h.color, 0.55);
+      G.hitstop = Math.max(G.hitstop, 0.06);
       if (echo) {
-        startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.5); AUDIO.sfx.special(); shakeAdd(0.3);
+        startCd(p, k, MOVE_BASE[k].cd); setAttack(p, 'shot', 0.5); AUDIO.sfx.special(); shakeAdd(0.35);
         after(0.16, () => {
           const a = Math.atan2(p.aimZ, p.aimX);
           spawnAtlasFx(h.id, 'ultimate', 'muzzle', p.x + Math.cos(a), p.z + Math.sin(a), { size: 3, dur: 0.3 });
           firePlayerProj(p, a, { move: 'ultimate', dmg: MOVE_BASE[k].dmg * 0.45 * pow, size: 2.6, speed: 15, life: 1.3, pierce: 99, statusChance: 1, knock: 8,
             onEnd: (x, z) => {
               const R = 4.8; spawnAtlasFx(h.id, 'ultimate', 'impact', x, z, { size: R * 2.2, dur: 0.5, glow: h.color }); shockRing(x, z, R, h.color, 0.5); shockRing(x, z, R * 0.55, 0xffffff, 0.35);
+              VFX.shock(x, z, 1.05); VFX.chroma(0.75); VFX.flash(0.35); VFX.zoomPunch(0.07); VFX.ring(x, z, R * 1.3, h.color, 0.58); VFX.scorch(x, z, 3.2, h.color);
               particles.emit(x, 1, z, h.color, 70, { speed: 11, life: 0.7, size: 0.4 }); AUDIO.sfx.boom(); shakeAdd(0.8); G.hitstop = Math.max(G.hitstop, 0.08);
               flashLight(x, 1.5, z, h.color, 110, 0.45, 14); debrisBurst(x, z, [h.color, 0xffffff], 14, 1.2);
               for (const pr of propsNear(x, z, R)) damageProp(pr, 999);
@@ -635,6 +663,7 @@ function useLegacySpecial(p) {
       after(0.38, () => {
         for (const e of G.enemies) if (e.alive && Math.hypot(e.x - x, e.z - z) < 4.8) damageEnemy(e, heroDamage(p, 4 * pow, e)[0], false, e.x - x, e.z - z);
         particles.emit(x, 1, z, 0xff3b4a, 60, { speed: 10, life: 0.6, size: 0.35 }); shakeAdd(0.6); AUDIO.sfx.boom(); shockRing(x, z, 4.8, 0xff4455, 0.4);
+        VFX.shock(x, z, 0.9); VFX.ring(x, z, 5.4, 0xff4455, 0.48); VFX.scorch(x, z, 3.0, 0xff4455);
       });
       p.dashCd = 0; break;
     }
@@ -669,7 +698,7 @@ function useLegacySpecial(p) {
       const [x, z] = aimPoint(p, 11);
       G.well = { x, z, r: 6.5, pull: 7, t: 3, tick: 0 };
       spawnFx(fx, x, z, { size: 6, dur: 3, grow: 0.15, spin: 3, y: 0.9, fadeIn: 0.2, order: 4,
-        onEnd: () => { if (G.mode !== 'play') return; for (const e of G.enemies) if (e.alive && Math.hypot(e.x - x, e.z - z) < 4) damageEnemy(e, heroDamage(p, 3.2 * pow, e)[0], false); particles.emit(x, 1, z, 0xa070ff, 70, { speed: 11, life: 0.7, size: 0.35 }); shakeAdd(0.7); AUDIO.sfx.boom(); } });
+        onEnd: () => { if (G.mode !== 'play') return; for (const e of G.enemies) if (e.alive && Math.hypot(e.x - x, e.z - z) < 4) damageEnemy(e, heroDamage(p, 3.2 * pow, e)[0], false); particles.emit(x, 1, z, 0xa070ff, 70, { speed: 11, life: 0.7, size: 0.35 }); shakeAdd(0.7); AUDIO.sfx.boom(); VFX.shock(x, z, 0.9); VFX.ring(x, z, 5.2, 0xa070ff, 0.5); VFX.scorch(x, z, 2.8, 0xa070ff); } });
       break;
     }
     case 'hottake': {

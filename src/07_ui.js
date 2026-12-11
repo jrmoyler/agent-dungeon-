@@ -139,7 +139,7 @@ function drawPreview(dt) {
 /* ---------- HUD ---------- */
 const T_DASH = document.getElementById('tDash');
 const hud = {};
-function initHud() { ['hpFill', 'hpText', 'xpFill', 'lvl', 'floorTxt', 'killTxt', 'scoreTxt', 'buffs', 'portrait', 'heroName', 'objective', 'quota', 'modeTag', 'hudModeBadge', 'chips', 'bossbars', 'sectorName', 'sectorLock', 'prompt', 'abil', 'combo'].forEach(k => hud[k] = document.getElementById(k)); }
+function initHud() { ['hpFill', 'hpGhost', 'hpText', 'xpFill', 'lvl', 'floorTxt', 'killTxt', 'scoreTxt', 'buffs', 'portrait', 'heroName', 'objective', 'quota', 'modeTag', 'hudModeBadge', 'chips', 'bossbars', 'sectorName', 'sectorLock', 'prompt', 'abil', 'combo', 'comboNum', 'comboTier', 'comboBar', 'hurt'].forEach(k => hud[k] = document.getElementById(k)); }
 
 function layoutTouchMoves() {
   const portrait = window.innerWidth <= 520;
@@ -194,6 +194,12 @@ function setupHudForHero(h) {
   tm.appendChild(T_DASH);
   layoutTouchMoves();
   syncAutoBadge();
+  lastHpFrac = 1;
+  prevCds = {};
+  seenBossUids.clear();
+  lastStreakMilestone = 0;
+  if (hud.hpGhost) { hud.hpGhost.style.transition = 'none'; hud.hpGhost.style.width = '95.2%'; void hud.hpGhost.offsetWidth; hud.hpGhost.style.transition = ''; }
+  hud.hurt?.classList.remove('low-hp');
 }
 
 function setSectorHud() {
@@ -215,28 +221,136 @@ function showSectorCard(n) {
   el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
   if (G.p) setSectorHud();
 }
-let hudT = 0, bossKey = '';
+let hudT = 0, bossKey = '', lastHpFrac = 1, prevCds = {}, lastStreakMilestone = 0;
+const seenBossUids = new Set();
+
+function flashReady(el) {
+  if (!el) return;
+  el.classList.remove('just-ready');
+  void el.offsetWidth;
+  el.classList.add('just-ready');
+  clearTimeout(el._rdyT);
+  el._rdyT = setTimeout(() => el.classList.remove('just-ready'), 560);
+}
+
+let bossIntroT = null;
+function showBossIntro(boss) {
+  const el = $('#bossIntro');
+  if (!el || !boss) return;
+  const col = typeof boss.color === 'number'
+    ? '#' + boss.color.toString(16).padStart(6, '0')
+    : (G.sector && BIOMES[G.sector.id] ? BIOMES[G.sector.id].flame[1] : '#f2cf6a');
+  el.style.setProperty('--bi-col', col);
+  const kEl = $('#biKicker'), nEl = $('#biName'), sEl = $('#biSub');
+  if (kEl) kEl.textContent = G.sector ? `SECTOR ${String(G.floor).padStart(2, '0')} GUARDIAN · ${G.sector.name.toUpperCase()}` : 'SECTOR GUARDIAN';
+  if (nEl) nEl.textContent = boss.name || 'GUARDIAN';
+  if (sEl) sEl.textContent = boss.sub ? `${boss.sub.toUpperCase()} · THE OVERRIDE` : 'SECTOR GUARDIAN · THE OVERRIDE';
+  el.classList.remove('on');
+  void el.offsetWidth;
+  el.classList.add('on');
+  AUDIO.sfx.bossIntro?.();
+  HAPTICS.heavy?.();
+  clearTimeout(bossIntroT);
+  bossIntroT = setTimeout(() => el.classList.remove('on'), 2300);
+}
+window.__onBossIntro = boss => showBossIntro(boss);
+
+let streakT = null;
+const STREAK_COLORS = ['#f2cf6a', '#ffba42', '#ff6b2b', '#ff3d9a', '#fff08a'];
+function showKillStreak(label, sub = '', tier = 1) {
+  const el = $('#streakBanner');
+  if (!el || !label) return;
+  el.style.setProperty('--st-col', STREAK_COLORS[clamp(tier | 0, 0, STREAK_COLORS.length - 1)]);
+  const tEl = $('#streakTxt'), sEl = $('#streakSub');
+  if (tEl) tEl.textContent = label;
+  if (sEl) sEl.textContent = sub || '';
+  el.classList.remove('on');
+  void el.offsetWidth;
+  el.classList.add('on');
+  clearTimeout(streakT);
+  streakT = setTimeout(() => el.classList.remove('on'), 1450);
+}
+window.__onKillStreak = (label, sub, tier) => showKillStreak(label, sub, tier);
+
+const STREAK_MILESTONES = [
+  [30, 'GODLIKE!', 'UNSTOPPABLE OVERDRIVE', 4],
+  [18, 'UNSTOPPABLE!', 'SYSTEM DOMINATED', 3],
+  [10, 'RAMPAGE!', 'FIREWALL SHATTERED', 2],
+  [5, 'MEGA KILL', 'CHAIN SURGE', 2],
+  [3, 'TRIPLE KILL', 'PRECISION STRIKE', 1],
+  [2, 'DOUBLE KILL', 'RAPID ELIMINATION', 1],
+];
+
 function updateHud(dt) {
   hudT -= dt; if (hudT > 0) return; hudT = 0.05;
   const p = G.p;
   const hf = clamp(p.hp / p.maxHp, 0, 1);
   hud.hpFill.style.clipPath = `inset(0 ${(100 - (2.1 + hf * 95.8)).toFixed(1)}% 0 0)`; hud.hpText.textContent = `${Math.ceil(p.hp)} / ${p.maxHp}`;
+  if (hud.hpGhost) {
+    if (hf > lastHpFrac + 0.002) {
+      hud.hpGhost.style.transition = 'none';
+      hud.hpGhost.style.width = (hf * 95.2).toFixed(2) + '%';
+      void hud.hpGhost.offsetWidth;
+      hud.hpGhost.style.transition = '';
+    } else {
+      hud.hpGhost.style.width = (hf * 95.2).toFixed(2) + '%';
+    }
+  }
+  lastHpFrac = hf;
   hud.hpFill.parentElement.classList.toggle('low', hf < 0.3);
-  if (G.combo >= 3) { const t = '×' + G.combo; if (hud.combo.firstChild.textContent !== t) { hud.combo.firstChild.textContent = t; hud.combo.classList.remove('pop'); void hud.combo.offsetWidth; hud.combo.classList.add('pop'); } }
-  hud.combo.classList.toggle('on', G.combo >= 3);
+  hud.hurt?.classList.toggle('low-hp', G.mode === 'play' && hf > 0 && hf < 0.3);
+
+  // Dynamic Combo Fever Meter + Kill-Streak Announcer
+  if (G.combo < 2) lastStreakMilestone = 0;
+  else {
+    for (const [m, lbl, sub, tier] of STREAK_MILESTONES) {
+      if (G.combo >= m && lastStreakMilestone < m) {
+        lastStreakMilestone = m;
+        showKillStreak(lbl, sub, tier);
+        break;
+      }
+    }
+  }
+  const comboOn = G.combo >= 3;
+  if (comboOn) {
+    const t = '×' + G.combo;
+    const tier = G.combo >= 45 ? 4 : G.combo >= 25 ? 3 : G.combo >= 12 ? 2 : G.combo >= 5 ? 1 : 0;
+    const tierLbl = ['CHAIN', 'WARM', 'BLAZING', 'OVERDRIVE', 'GODLIKE'][tier];
+    if (hud.comboNum && hud.comboNum.textContent !== t) {
+      hud.comboNum.textContent = t;
+      hud.combo.classList.remove('pop'); void hud.combo.offsetWidth; hud.combo.classList.add('pop');
+    }
+    if (hud.comboTier) hud.comboTier.textContent = tierLbl;
+    if (hud.comboBar) hud.comboBar.style.transform = `scaleX(${clamp((G.comboT || 0) / 2.6, 0, 1).toFixed(3)})`;
+    hud.combo.classList.toggle('tier-1', tier === 1);
+    hud.combo.classList.toggle('tier-2', tier === 2);
+    hud.combo.classList.toggle('tier-3', tier === 3);
+    hud.combo.classList.toggle('tier-4', tier === 4);
+  }
+  hud.combo.classList.toggle('on', comboOn);
+
   hud.xpFill.style.transform = `scaleX(${p.xp / p.xpNext})`; hud.lvl.textContent = p.level;
   hud.floorTxt.textContent = G.runMode === 'endless' ? `${G.floor} ∞` : `${G.floor}/${FLOORS}`;
   hud.killTxt.textContent = G.kills; hud.scoreTxt.textContent = Math.round(G.score).toLocaleString();
   for (const k of MOVE_KEYS) {
     const el = hud.slots[k]; if (!el) continue;
     if (k === 'primary_shot') { el.classList.toggle('ready', p.fireT <= 0); continue; }
-    const f = p.cds[k] > 0 ? p.cds[k] / p.cdMax[k] : 0, cd = el.querySelector('.cd');
-    cd.style.setProperty('--p', f); cd.dataset.t = p.cds[k] > 0 ? (p.cds[k] >= 10 ? p.cds[k].toFixed(0) : p.cds[k].toFixed(1)) : '';
-    el.classList.toggle('ready', p.cds[k] <= 0);
+    const curCd = p.cds[k] || 0;
+    const f = curCd > 0 ? curCd / p.cdMax[k] : 0, cd = el.querySelector('.cd');
+    cd.style.setProperty('--p', f); cd.dataset.t = curCd > 0 ? (curCd >= 10 ? curCd.toFixed(0) : curCd.toFixed(1)) : '';
+    el.classList.toggle('ready', curCd <= 0);
+    if ((prevCds[k] || 0) > 0 && curCd <= 0) {
+      flashReady(el);
+      flashReady(document.querySelector(`#tMoves .tbtn[data-k="${k}"]`));
+    }
+    prevCds[k] = curCd;
   }
-  hud.slots.dash.querySelector('.cd').style.setProperty('--p', clamp(p.dashCd / (p.dashMax || 1), 0, 1));
+  const curDash = p.dashCd || 0;
+  hud.slots.dash.querySelector('.cd').style.setProperty('--p', clamp(curDash / (p.dashMax || 1), 0, 1));
+  if ((prevCds.dash || 0) > 0 && curDash <= 0) { flashReady(hud.slots.dash); flashReady(T_DASH); }
+  prevCds.dash = curDash;
   document.querySelectorAll('#tMoves .tbtn[data-k]').forEach(b => { const k = b.dataset.k, f = p.cds[k] > 0 ? p.cds[k] / p.cdMax[k] : 0; b.style.setProperty('--p', f); b.classList.toggle('ready', f === 0); });
-  T_DASH.style.setProperty('--p', clamp(p.dashCd / (p.dashMax || 1), 0, 1));
+  T_DASH.style.setProperty('--p', clamp(curDash / (p.dashMax || 1), 0, 1));
   const b = []; if (p.buffs.power > 0) b.push(['Overclock', p.buffs.power, 0, 'ic_flame']); if (p.buffs.haste > 0) b.push(['Burst', p.buffs.haste, 0, 'ic_round']); if (p.buffs.citation > 0) b.push(['Cited', p.buffs.citation, 0, 'ic_lock']); if (p.buffs.homing > 0) b.push(['Lock-on', p.buffs.homing, 0, 'ic_ember']); if (G.shield) b.push(['Dome', G.shield.t, 0, 'ic_guard']); if (p.slowT > 0) b.push(['Slow pool', p.slowT, 1, 'ic_void']);
   const ST_ICON = { burn: 'ic_flame', poison: 'ic_toxin' };
   for (const k of ['slow', 'burn', 'poison', 'confuse', 'stun', 'timeslow', 'mark', 'fracture']) if (p.st8[k] > 0) b.push([STATUS[k].label, p.st8[k], 1, ST_ICON[k] || 'ic_void']);
@@ -253,10 +367,21 @@ function updateHud(dt) {
   if (world.secret) chips.push(`<span class="${G.cache && G.cache.claimed ? 'ok' : world.sealOpen ? 'hot' : ''}">${G.cache && G.cache.claimed ? 'Cache claimed' : world.sealOpen ? 'Secret open' : 'Sealed annex'}</span>`);
   chips.push(`<span class="${world.gateOpen ? 'ok' : ''}">Vault ${world.gateOpen ? 'open' : 'sealed'}</span>`);
   hud.chips.innerHTML = chips.join('');
-  const bars = [...G.bosses.filter(e => e.alive), ...(G.rival && G.rival.alive && G.rival.aggro ? [G.rival] : [])];
+  const aliveBosses = G.bosses.filter(e => e.alive);
+  const newBosses = aliveBosses.filter(e => !seenBossUids.has(e.uid));
+  if (newBosses.length) {
+    newBosses.forEach(e => seenBossUids.add(e.uid));
+    if (newBosses.length === 1) showBossIntro(newBosses[0]);
+    else showBossIntro({ name: newBosses.map(e => e.name).join(' & '), sub: 'DUAL VAULT GUARDIANS', color: newBosses[0].color });
+  }
+  const bars = [...aliveBosses, ...(G.rival && G.rival.alive && G.rival.aggro ? [G.rival] : [])];
   const key = bars.map(e => e.uid).join(',');
-  if (key !== bossKey) { bossKey = key; hud.bossbars.innerHTML = bars.map(e => `<div class="bb" style="--bc:#${e.color.toString(16).padStart(6, '0')}"><b>${e.name}</b><small>${e.sub || ''}</small><div class="track"><i id="bf${e.uid}"></i>${e.boss ? '<em style="left:66%"></em><em style="left:33%"></em>' : ''}</div></div>`).join(''); }
-  for (const e of bars) { const el = document.getElementById('bf' + e.uid); if (el) el.style.transform = `scaleX(${Math.max(0, e.hp / e.maxHp)})`; }
+  if (key !== bossKey) { bossKey = key; hud.bossbars.innerHTML = bars.map(e => `<div class="bb" style="--bc:#${e.color.toString(16).padStart(6, '0')}"><b>${e.name}</b><small>${e.sub || ''}</small><div class="track"><span class="hp-ghost" id="bg${e.uid}"></span><i id="bf${e.uid}"></i>${e.boss ? '<em style="left:66%"></em><em style="left:33%"></em>' : ''}</div></div>`).join(''); }
+  for (const e of bars) {
+    const f = clamp(e.hp / e.maxHp, 0, 1);
+    const el = document.getElementById('bf' + e.uid); if (el) el.style.transform = `scaleX(${f})`;
+    const bg = document.getElementById('bg' + e.uid); if (bg) bg.style.width = (f * 100).toFixed(2) + '%';
+  }
   const sw = G.nearSwitch;
   hud.prompt.hidden = !sw; $('#tUse').hidden = !(sw && IS_TOUCH);
   if (sw) hud.prompt.querySelector('span').textContent = P.solved ? 'Circuit solved' : `Use ${sw.id === 'north' ? 'upper' : 'lower'} relay`;
@@ -323,6 +448,7 @@ function openLevelUp() {
   const box = $('#cards'); box.innerHTML = '';
   pick3.forEach((u, i) => {
     const b = document.createElement('button'); b.className = 'card'; b.id = 'up-' + u.id;
+    b.style.setProperty('--ci', i);
     const have = p.picks[u.id] || 0;
     const pips = u.repeatable ? `OVERDRIVE ×${have + 1}` : `${'◆'.repeat(have)}${'◇'.repeat(u.max - have)}`;
     b.innerHTML = `<kbd>${i + 1}</kbd><h4>${u.name}</h4><p>${u.desc}</p><span class="pips">${pips}</span>`;
@@ -384,6 +510,7 @@ function playerDie() {
 let lastRunCardData = null;
 function endRun(won) {
   G.mode = 'results'; AUDIO.stopMusic();
+  hud.hurt?.classList.remove('low-hp');
   if (won) { AUDIO.sfx.victory?.(); HAPTICS.success(); }
   const h = G.hero; const m = Math.floor(G.runTime / 60), s = Math.floor(G.runTime % 60);
   const timeStr = `${m}:${String(s).padStart(2, '0')}`;
@@ -536,13 +663,14 @@ async function shareRunCard() {
 function pause(on) {
   if (G.mode === 'play' && on) {
     G.mode = 'paused'; show('#hud', '#pause');
+    hud.hurt?.classList.remove('low-hp');
     const st = typeof SETTINGS !== 'undefined' ? SETTINGS.get() : G.settings;
     $('#optAuto').checked = !!st.autofire; $('#optShake').checked = !!st.shake;
     $('#pauseSub').textContent = `${G.sector.name} · ${G.sector.lock}`;
     $('#pauseKit').innerHTML = `<div class="kit" style="--hc:${G.hero.css}">${kitList(G.hero)}</div>`;
   } else if (G.mode === 'paused' && !on) { G.mode = 'play'; show('#hud'); }
 }
-function quitToMenu() { clearEntities(); if (G.p) disposePlayer(); AUDIO.stopMusic(); G.mode = 'select'; show('#select'); buildWorld(Math.floor(rand() * SECTORS.length)); buildRoster(); refreshMetaUI(); }
+function quitToMenu() { hud.hurt?.classList.remove('low-hp'); clearEntities(); if (G.p) disposePlayer(); AUDIO.stopMusic(); G.mode = 'select'; show('#select'); buildWorld(Math.floor(rand() * SECTORS.length)); buildRoster(); refreshMetaUI(); }
 
 /* ---------- Native <dialog> Modals (Settings, Codex, Tutorial) ---------- */
 const dlgSettings = $('#dlgSettings'), dlgCodex = $('#dlgCodex'), dlgTutorial = $('#dlgTutorial');
@@ -839,6 +967,24 @@ function syncMute() { muteBtns.forEach(b => { b.textContent = AUDIO.muted ? 'Sou
 muteBtns.forEach(b => b.onclick = () => { AUDIO.init(); AUDIO.toggleMute(); HAPTICS.light(); syncMute(); });
 syncMute();
 
+/* Subtle desktop button hover SFX (throttled, respects mute) */
+if (!IS_TOUCH) {
+  let lastHoverT = 0, lastHoverEl = null;
+  document.addEventListener('pointerover', e => {
+    const btn = e.target.closest?.('button, .card, .tile');
+    if (!btn || btn === lastHoverEl || btn.disabled) return;
+    lastHoverEl = btn;
+    const now = performance.now();
+    if (now - lastHoverT > 70 && !AUDIO.muted) {
+      lastHoverT = now;
+      AUDIO.sfx.uiHover?.();
+    }
+  });
+  document.addEventListener('pointerout', e => {
+    if (lastHoverEl && !e.relatedTarget?.closest?.('button, .card, .tile')) lastHoverEl = null;
+  });
+}
+
 /* ---------- PWA: offline cache + install prompt ---------- */
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => {
@@ -931,7 +1077,7 @@ window.__AD = { G, input, startRun, HEROES, world, BATCH: () => BATCH, get selec
   META: typeof META !== 'undefined' ? META : null,
   DAILY: typeof DAILY !== 'undefined' ? DAILY : null,
   SETTINGS: typeof SETTINGS !== 'undefined' ? SETTINGS : null,
-  openSettings, openCodex, setRunMode,
+  openSettings, openCodex, setRunMode, showBossIntro, showKillStreak,
   move: k => G.p && useMove(G.p, k), killAll: () => G.enemies.slice().forEach(e => { if (!e.boss && e.alive) killEnemy(e); }), next: () => nextFloor(),
   damageBoss: f => G.bosses.forEach(b => { if (b.alive) { b.invuln = 0; b.intro = 0; damageEnemy(b, b.maxHp * f, false); } }), toVault: () => { const [x, z] = roomCenter(world.vault); G.p.x = x - 6; G.p.z = z; },
   toPortal: () => { G.p.x = world.portal.x; G.p.z = world.portal.z; }, solve: () => { for (const s of world.puzzle.steps) interactSwitch(world.switches.find(w => w.id === s)); }, god: () => { G.p.maxHp = G.p.hp = 99999; }, sector: n => startSector(n), spawnBoss: (id, dx = 0, dz = -7) => { const b = spawnBoss(id, G.p.x + dx, G.p.z + dz, 0, 1); b.intro = 0; b.invuln = 0; b.hp = b.maxHp = 1e9; G.stage = 'boss'; return b.uid; }, spawnCPU: (t, dx, dz) => spawnEnemy(t, G.p.x + dx, G.p.z + dz).uid,

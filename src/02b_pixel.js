@@ -286,9 +286,11 @@ async function initWeather() {
   await app.init({ width: 2, height: 2, backgroundAlpha: 0, antialias: false, resolution: 1, autoDensity: false, autoStart: false, preference: 'webgl', powerPreference: 'low-power' });
   app.ticker?.stop();
   const cv = app.canvas; cv.id = 'px'; cv.setAttribute('aria-hidden', 'true'); canvas.after(cv);
-  const fogL = new X.Container(), shaftL = new X.Container(), dropL = new X.Container();
-  app.stage.addChild(shaftL, fogL, dropL);
-  let cfg = null, drops = [], fogs = [], shafts = [], fogTex = null, W = 2, H = 2;
+  const fogL = new X.Container(), shaftL = new X.Container(), dropL = new X.Container(), moteL = new X.Container(), feverL = new X.Container();
+  const bossTint = new X.Sprite(X.Texture.WHITE); bossTint.blendMode = 'add'; bossTint.alpha = 0; bossTint.tint = 0xff4828;
+  app.stage.addChild(shaftL, fogL, bossTint, dropL, moteL, feverL);
+  let cfg = null, drops = [], fogs = [], shafts = [], motes = [], feverSparks = [], fogTex = null, W = 2, H = 2;
+  let bossSurge = 0, bossColor = 0xff5a2a;
   const PAD = 24;
   function blobTex(col) { // dithered pixel cloud
     const g = new X.Graphics(), w = 120, h = 46;
@@ -299,25 +301,68 @@ async function initWeather() {
     p.k = rr(0.6, 1.7); p.x = rr(0, W + PAD); p.y = anywhere ? rr(0, H + PAD) : (cfg.vy[0] > 0 ? 0 : cfg.vy[1] < 0 ? H + PAD - 1 : rr(0, H + PAD));
     p.vx = rr(...cfg.vx); p.vy = rr(...cfg.vy); p.ph = rr(0, 6.28); p.life = rr(4, 10);
   }
+  function resetFeverSpark(f, randomY) {
+    const side = f.side;
+    const edgeW = Math.max(14, W * 0.14);
+    f.x = side < 0 ? rr(2, edgeW) : rr(W - edgeW, W - 2);
+    f.y = randomY ? rr(0, H) : H + rr(2, 16);
+    f.vy = -rr(14, 32);
+    f.ph = rr(0, 6.28);
+    f.sway = rr(3, 8);
+  }
+  // Pre-build pooled combo fever sparks along left/right edges
+  const feverCols = [0xffe066, 0xffb830, 0xfff5c0, 0xff9a2a];
+  for (let i = 0; i < (IS_TOUCH ? 12 : 20); i++) {
+    const s = new X.Sprite(X.Texture.WHITE);
+    const sz = i % 3 === 0 ? 2 : 1;
+    s.width = sz; s.height = sz; s.tint = feverCols[i % feverCols.length]; s.blendMode = 'add'; s.alpha = 0;
+    feverL.addChild(s);
+    const f = { s, side: i % 2 === 0 ? -1 : 1, x: 0, y: 0, vy: -20, ph: rr(0, 6.28), sway: 5 };
+    resetFeverSpark(f, true);
+    feverSparks.push(f);
+  }
   function setBiome(B) {
     cfg = WEATHER[B.weather] || WEATHER.dust;
-    dropL.removeChildren().forEach(s => s.destroy()); fogL.removeChildren().forEach(s => s.destroy()); shaftL.removeChildren().forEach(s => s.destroy());
+    bossColor = toNum(mixC(B.flame[1], '#ff4a28', 0.45));
+    bossTint.tint = bossColor;
+    dropL.removeChildren().forEach(s => s.destroy()); fogL.removeChildren().forEach(s => s.destroy());
+    shaftL.removeChildren().forEach(s => s.destroy()); moteL.removeChildren().forEach(s => s.destroy());
     fogTex?.destroy(true); fogTex = blobTex(toNum(mixC(B.fog, '#c8d0e0', 0.35)));
     drops = []; const n = Math.round(cfg.n * (IS_TOUCH ? 0.6 : 1));
     for (let i = 0; i < n + (cfg.flies || 0); i++) {
       const fly = i >= n, s = new X.Sprite(X.Texture.WHITE), sz = fly ? 2 : cfg.size[Math.random() < 0.7 ? 0 : 1];
       s.width = sz; s.height = sz; s.tint = fly ? 0xeaff8a : pick(cfg.cols); if (cfg.add || fly) s.blendMode = 'add';
-      const p = { s, fly }; spawn(p, true); dropL.addChild(s); drops.push(p);
+      const p = { s, fly, sz }; spawn(p, true); dropL.addChild(s); drops.push(p);
     }
     fogs = []; for (let i = 0; i < 4; i++) { const s = new X.Sprite(fogTex); s.alpha = cfg.fog; fogL.addChild(s); fogs.push({ s, x: rr(0, 400), y: rr(0, 300), vx: rr(1.5, 4) * (i % 2 ? 1 : -1), k: rr(1.1, 1.4) }); }
-    shafts = []; for (let i = 0; i < cfg.shafts; i++) {
-      const g = new X.Graphics(), w = 18 + i * 9;
-      for (let y = 0; y < 240; y += 2) g.rect(Math.round(y * 0.45), y, w, 2).fill({ color: toNum(B.flame[0]), alpha: 0.5 });
-      g.blendMode = 'add'; shaftL.addChild(g); shafts.push({ g, x: rr(0, 400), ph: rr(0, 6), k: 1.15 });
+    // Richer volumetric diagonal god-rays with soft outer beam + golden inner core
+    shafts = [];
+    const shaftCount = Math.max(2, cfg.shafts);
+    const shaftCol = toNum(mixC(B.flame[0], '#ffe8a8', 0.45));
+    const coreCol = toNum(mixC(B.flame[0], '#ffffff', 0.6));
+    for (let i = 0; i < shaftCount; i++) {
+      const g = new X.Graphics(), w = 22 + i * 11, coreW = Math.max(6, Math.round(w * 0.38));
+      for (let y = 0; y < 320; y += 2) {
+        const sx = Math.round(y * 0.48), fade = Math.max(0, 1 - y / 340);
+        g.rect(sx, y, w, 2).fill({ color: shaftCol, alpha: 0.32 * fade });
+        g.rect(sx + Math.round((w - coreW) * 0.5), y, coreW, 2).fill({ color: coreCol, alpha: 0.48 * fade });
+      }
+      g.blendMode = 'add'; shaftL.addChild(g);
+      shafts.push({ g, x: rr(0, 420), ph: rr(0, 6.28), k: 1.08 + i * 0.06, baseA: cfg.shafts > 0 ? 0.065 : 0.038 });
+    }
+    // Golden dust motes drifting through light shafts
+    motes = [];
+    const moteCount = IS_TOUCH ? 10 : 18;
+    for (let i = 0; i < moteCount; i++) {
+      const s = new X.Sprite(X.Texture.WHITE);
+      s.width = s.height = 1; s.tint = i % 3 === 0 ? 0xffffff : shaftCol; s.blendMode = 'add';
+      moteL.addChild(s);
+      motes.push({ s, x: rr(0, 420), y: rr(0, 300), vx: rr(1.2, 3.2), vy: rr(0.6, 2.2), ph: rr(0, 6.28), k: rr(0.95, 1.35) });
     }
   }
   function resizeW() {
     W = VIEW.lw; H = VIEW.lh; app.renderer.resize(W, H);
+    bossTint.width = W; bossTint.height = H;
     const css = VIEW.scale / DPR; cv.style.width = W * css + 'px'; cv.style.height = H * css + 'px';
     cv.style.left = -VIEW.cropX * css + 'px'; cv.style.top = -VIEW.cropY * css + 'px';
   }
@@ -330,16 +375,59 @@ async function initWeather() {
     }
     if (cv.style.display === 'none') cv.style.display = '';
     if (!cfg) return;
+    const bossOn = typeof G !== 'undefined' && G.mode === 'play' && (G.stage === 'boss' || (G.bosses && G.bosses.some(b => b.alive)));
+    bossSurge = lerp(bossSurge, bossOn ? 1 : 0, 1 - Math.exp(-dt * 2.5));
+    const velMul = 1 + bossSurge * 1.15;
+    const brightBoost = 1 + bossSurge * 0.45;
     const ppu = PPU * VIEW.zoom, cx = VIEW.tx * ppu, cy = VIEW.tz * Math.sin(CAM_PITCH) * ppu, Wp = W + PAD, Hp = H + PAD;
     for (const p of drops) {
-      p.ph += dt * (p.fly ? 1.3 : 1); p.life -= dt;
-      p.x += (p.vx + Math.sin(p.ph * 0.7) * (p.fly ? 6 : 2)) * dt; p.y += (p.vy + Math.cos(p.ph) * (p.fly ? 5 : 0.5)) * dt * p.k;
+      p.ph += dt * (p.fly ? 1.3 : 1) * (1 + bossSurge * 0.5); p.life -= dt;
+      p.x += (p.vx * velMul + Math.sin(p.ph * 0.7) * (p.fly ? 6 : 2.2 * velMul)) * dt;
+      p.y += (p.vy * velMul + Math.cos(p.ph) * (p.fly ? 5 : 0.6)) * dt * p.k;
       if (p.life <= 0) spawn(p, true);
       p.s.x = Math.round(wrap(p.x - cx * p.k, Wp) - PAD / 2); p.s.y = Math.round(wrap(p.y - cy * p.k, Hp) - PAD / 2);
-      p.s.alpha = p.fly ? 0.35 + 0.65 * Math.max(0, Math.sin(p.ph * 2.2)) : clamp(0.35 + Math.sin(p.ph * 3 * cfg.tw) * 0.35 * cfg.tw + p.k * 0.2, 0.15, 1) * Math.min(1, p.life);
+      const baseA = p.fly ? 0.35 + 0.65 * Math.max(0, Math.sin(p.ph * 2.2)) : clamp(0.35 + Math.sin(p.ph * 3 * cfg.tw) * 0.35 * cfg.tw + p.k * 0.2, 0.15, 1) * Math.min(1, p.life);
+      p.s.alpha = Math.min(1, baseA * brightBoost);
     }
-    for (const f of fogs) { f.x += f.vx * dt; f.s.x = Math.round(wrap(f.x - cx * f.k, W + 240) - 120); f.s.y = Math.round(wrap(f.y - cy * f.k, H + 92) - 46); }
-    for (const s of shafts) { s.ph += dt; s.g.x = Math.round(wrap(s.x - cx * s.k, W + 160) - 120); s.g.y = -20; s.g.alpha = 0.05 + 0.03 * Math.sin(s.ph * 0.6); }
+    for (const f of fogs) {
+      f.x += f.vx * velMul * dt;
+      f.s.x = Math.round(wrap(f.x - cx * f.k, W + 240) - 120);
+      f.s.y = Math.round(wrap(f.y - cy * f.k, H + 92) - 46);
+      f.s.alpha = cfg.fog * (1 + bossSurge * 0.35);
+    }
+    for (const s of shafts) {
+      s.ph += dt * (0.7 + bossSurge * 0.6);
+      s.g.x = Math.round(wrap(s.x - cx * s.k, W + 180) - 120);
+      s.g.y = -20;
+      s.g.alpha = (s.baseA + 0.032 * Math.sin(s.ph * 0.85) + 0.015 * Math.sin(s.ph * 2.3)) * (1 + bossSurge * 0.35);
+    }
+    for (const m of motes) {
+      m.ph += dt * 1.4;
+      m.x += (m.vx + Math.sin(m.ph) * 1.2) * velMul * dt;
+      m.y += (m.vy + Math.cos(m.ph * 0.8) * 0.8) * velMul * dt;
+      m.s.x = Math.round(wrap(m.x - cx * m.k, Wp) - PAD / 2);
+      m.s.y = Math.round(wrap(m.y - cy * m.k, Hp) - PAD / 2);
+      m.s.alpha = (0.2 + 0.55 * Math.max(0, Math.sin(m.ph * 1.8))) * (0.85 + bossSurge * 0.35);
+    }
+    bossTint.alpha = bossSurge > 0.01 ? bossSurge * (0.045 + 0.025 * Math.sin(t * 3.8)) : 0;
+
+    // Combo Fever rising golden sparks along screen edges
+    const combo = typeof G !== 'undefined' && G.mode === 'play' ? (G.combo || 0) : 0;
+    const fever = combo >= 10 ? clamp((combo - 8) / 42, 0.25, 1) : 0;
+    if (fever > 0.01) {
+      feverL.visible = true;
+      for (const f of feverSparks) {
+        f.ph += dt * 4.5;
+        f.y += f.vy * (0.8 + fever * 0.7) * dt;
+        f.x += Math.sin(f.ph) * f.sway * dt;
+        if (f.y < -4) resetFeverSpark(f, false);
+        f.s.x = Math.round(f.x); f.s.y = Math.round(f.y);
+        const hFade = clamp(f.y / Math.max(1, H), 0, 1);
+        f.s.alpha = fever * (0.35 + 0.65 * Math.abs(Math.sin(f.ph * 1.3))) * Math.sin(hFade * Math.PI);
+      }
+    } else if (feverL.visible) {
+      feverL.visible = false;
+    }
     app.renderer.render(app.stage);
   }
   return { setBiome, resize: resizeW, update, set visible(v) { cv.style.display = v ? '' : 'none'; } };

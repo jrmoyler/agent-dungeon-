@@ -102,7 +102,12 @@ async function main() {
   copyDirRecursive(path.join(ROOT, 'atlas'), path.join(DIST, 'atlas'));
   copyDirRecursive(path.join(ROOT, 'icons'), path.join(DIST, 'icons'));
 
-  for (const optionalFile of ['manifest.webmanifest', 'privacy-policy.html']) {
+  for (const optionalFile of [
+    'manifest.webmanifest',
+    'privacy-policy.html',
+    'art/aaa_key_art.webp',
+    'art/aaa_emblem.webp',
+  ]) {
     const src = path.join(ROOT, optionalFile);
     if (fs.existsSync(src)) {
       copyFileEnsure(src, path.join(DIST, optionalFile));
